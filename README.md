@@ -3,7 +3,7 @@
 **Telegram-Bot für Disziplin: Habits, Training und Instagram.**
 Von [echte BΛLΛNCΣ](https://instagram.com/echte_balance) · *Body · Game · Hustle · Mind*
 
-[Deutsch](#deutsch) · [English](#english) · [💜 Unterstützen / Support](https://paypal.me/counting)
+[Deutsch](#deutsch) · [English](#english) · [📋 Changelog](CHANGELOG.md) · [💜 Unterstützen / Support](https://paypal.me/counting)
 
 ---
 
