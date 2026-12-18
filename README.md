@@ -15,12 +15,14 @@ Jarvis ist ein Telegram-Bot, der dir hilft, jeden Tag dranzubleiben. Er läuft b
 
 | Bereich | Was Jarvis macht | Befehle |
 |---|---|---|
-| **Habits** | Tägliche Aufgaben abhaken, Zeiten eintragen, Erinnerungen zur Uhrzeit | `/hustle` `/log` `/habit` `/time` `/time alle aus` |
-| **Training** | Geführte Einheit Übung für Übung, letzte Werte und Bestwerte, Supersätze | `/training` `/verlauf` `/add` |
+| **Habits** | Tägliche Aufgaben abhaken, Zeiten eintragen, Ziele je Aufgabe, Erinnerungen zur Uhrzeit | `/hustle` `/log` `/habit` `/time` `/reset` |
+| **Termine** | Termine eintragen, Erinnerung davor, Tages- und Wochenberichte | `/termin` `/termine` `/erinnerung` |
+| **Urlaub & freie Tage** | Pausen, die die Quote nicht drücken | `/urlaub` `/frei` |
+| **Training** | Geführte Einheit Übung für Übung, letzte Werte und Bestwerte, Supersätze, Kraftsätze, Übungen mit Erklärung | `/training` `/verlauf` `/uebung` `/add` |
 | **Trainingsplan** | Pläne im Zyklus (z. B. 3 Tage Training, 1 Pause), Vorgaben je Übung, Import als `.txt` | `/plan` `/modus` |
 | **Gewicht & Statistik** | Körpergewicht, Wochen- und Monatsquote, Wochenbericht | `/gewicht` `/stats` `/stunden` |
-| **Instagram-Export** | Instagram-Datenexport hochladen: wer dir nicht zurückfolgt, Entfolgen-Liste, Unfollower | `/insta` `/entfolgen` `/unfollower` |
-| **Instagram-Tracker** *(Extra)* | Über die offizielle Meta-API: aktive Kommentierer, neue Leute, offene Kommentare | `/status` `/neu` `/unbeantwortet` |
+| **Instagram-Export** | Instagram-Datenexport hochladen: wer dir nicht zurückfolgt, Entfolgen-Liste mit Tageslimit, Unfollower, neue Follower, geschützte Accounts, Listen als CSV | `/insta` `/nichtfolger` `/entfolgen` `/unfollower` `/neuefollower` `/igexport` |
+| **Instagram-Tracker** *(Extra)* | Über die offizielle Meta-API: aktive Kommentierer, neue Leute, offene Kommentare, wen du vergessen hast | `/status` `/neu` `/unbeantwortet` `/vergessen` |
 | **KI-Antwortvorschläge** *(Extra)* | Fünf Antworten auf offene Kommentare, mit eigenem Gratis-Schlüssel (GroqCloud oder Google Gemini) | `/ki` `/antworten` |
 
 Zugang gibt es per Einladung oder auf Anfrage. Extras werden einzeln vom Admin freigeschaltet (`/freischaltung`, Admin: `/anfragen`).
@@ -35,8 +37,12 @@ Zugang gibt es per Einladung oder auf Anfrage. Extras werden einzeln vom Admin f
 ### Technik
 
 - Node.js ≥ 22.18 mit TypeScript ohne Build-Schritt (Type Stripping), [grammY](https://grammy.dev), PostgreSQL
-- npm-Workspaces: `apps/bot` (Bot) und `packages/*` (core, db, instagram, planner, training)
-- Tests mit `node --test` gegen eine lokale Datenbank, jeder Test in einer Transaktion, die zurückgerollt wird
+- npm-Workspaces: `apps/bot` (Bot) und `packages/*` (core, db, instagram, planner, training, website)
+- Tests mit `node --test`. Die Datenbank-Tests laufen gegen eine lokale Datenbank, jeder in einer Transaktion, die zurückgerollt wird; ohne Datenbank werden sie übersprungen.
+
+### Was nicht in diesem Repo ist
+
+Zu echte BΛLΛNCΣ gehören auch eine Webseite und ein Chat. Die sind nicht öffentlich. `packages/website` enthält dafür nur Platzhalter, damit der Bot ohne sie läuft. Ausgeschaltet sind darum: Anmelden auf der Webseite per Telegram, Zugangscodes, Postfach, News und Rundschreiben (`/news`, `/rundschreiben`) sowie Anmeldungen per E-Mail. Alles andere oben funktioniert.
 
 ### Selbst betreiben
 
@@ -79,11 +85,13 @@ Jarvis is a Telegram bot that helps you stay disciplined every day. We run it on
 
 | Area | What Jarvis does | Commands |
 |---|---|---|
-| **Habits** | Check off daily tasks, log time, reminders at a set time | `/hustle` `/log` `/habit` `/time` |
-| **Training** | Guided session exercise by exercise, last and best values, supersets | `/training` `/verlauf` `/add` |
+| **Habits** | Check off daily tasks, log time, goals per task, reminders at a set time | `/hustle` `/log` `/habit` `/time` |
+| **Appointments** | Add appointments, reminders before, daily and weekly reports | `/termin` `/termine` `/erinnerung` |
+| **Holidays & days off** | Breaks that don't lower your score | `/urlaub` `/frei` |
+| **Training** | Guided session exercise by exercise, last and best values, supersets, power sets, exercises explained | `/training` `/verlauf` `/uebung` `/add` |
 | **Training plan** | Cycle-based plans (e.g. 3 days on, 1 off), targets per exercise, `.txt` import | `/plan` `/modus` |
 | **Weight & stats** | Body weight, weekly and monthly score, weekly report | `/gewicht` `/stats` |
-| **Instagram export** | Upload your Instagram data export: who doesn't follow back, unfollow list, unfollowers | `/insta` `/entfolgen` |
+| **Instagram export** | Upload your Instagram data export: who doesn't follow back, unfollow list with daily limit, unfollowers, new followers, protected accounts, CSV lists | `/insta` `/entfolgen` `/neuefollower` |
 | **Instagram tracker** *(extra)* | Via the official Meta API: active commenters, new people, open comments | `/status` `/neu` `/unbeantwortet` |
 | **AI reply suggestions** *(extra)* | Five replies to open comments, using your own free key (GroqCloud or Google Gemini) | `/ki` `/antworten` |
 
@@ -95,7 +103,9 @@ Jarvis is a Telegram bot that helps you stay disciplined every day. We run it on
 
 ### Running it yourself
 
-Requires Node.js ≥ 22.18 and PostgreSQL. Copy `.env.example` to `.env`, fill it in, then run `npm install`, `npm run db:migrate` and `npm run bot:dev`. Check with `npm run typecheck` and `npm test`.
+Requires Node.js ≥ 22.18 and PostgreSQL. The website and chat of echte BΛLΛNCΣ are not part of this repo; `packages/website` only holds placeholders, so website login, access codes, inbox, news and broadcasts are switched off.
+
+Copy `.env.example` to `.env`, fill it in, then run `npm install`, `npm run db:migrate` and `npm run bot:dev`. Check with `npm run typecheck` and `npm test`.
 
 ### Support
 
