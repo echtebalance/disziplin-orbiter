@@ -9,6 +9,10 @@ import {
   AiError, buildMessages, cachedSuggestions, createAiClient, deleteAiConfig, detectProvider, getAiConfig, listAiKeys, parseSuggestions,
   saveAiConfig, setActiveProvider, storeSuggestions, takeUsage, updateAiConfig, DEFAULT_STYLE, PROVIDERS, type Provider,
 } from '@echte-balance/instagram/ai';
+import { saveAiKey } from '@echte-balance/instagram/connect';
+import {
+  askAi as sharedAskAi, forgetTempModel, openComment as sharedOpenComment, suggestFor as sharedSuggestFor,
+} from '@echte-balance/instagram/suggest';
 import {
   getApiAccount, setImageText, threadHistory, unansweredComments, type OpenComment,
 } from '@echte-balance/instagram/comments';
@@ -22,75 +26,26 @@ import { texts } from './texts.ts';
 export const aiReplies = new Composer<BotContext>();
 
 const html = { parse_mode: 'HTML' as const, link_preview_options: { is_disabled: true } };
-const DAILY_LIMIT = 40; // KI-Anfragen pro Nutzer und Tag (schont die Gratis-Kontingente)
 const PER_RUN = 5; // so viele Kommentare pro /antworten
 
-/** Freigeschaltet? Admin immer; sonst Modul ai_replies UND Instagram (Meta-API). */
+/** Freigeschaltet? Die KI-Antwortvorschläge gehören zum Instagram-Tracker (Admin immer). */
 async function aiUnlocked(customerId: number, telegramUserId: number) {
-  if (telegramUserId === config.adminId) return true;
-  return (await hasModule(getPool(), customerId, 'ai_replies')) && (await instaUnlocked(customerId, telegramUserId));
+  return instaUnlocked(customerId, telegramUserId);
 }
 
 async function requireAi(ctx: BotContext) {
   if (await aiUnlocked(ctx.customer!.id, ctx.from!.id)) return true;
-  await ctx.reply(texts.aiLocked, { ...html, reply_markup: unlockKb('ai_replies') });
+  await ctx.reply(texts.aiLocked, { ...html, reply_markup: unlockKb('instagram_api') });
   return false;
 }
 
 const running = new Set<number>();
 
-/** Zuletzt funktionierender Ersatz (anderes Modell oder anderer Anbieter), solange der aktive überlastet ist */
-const tempModel = new Map<number, { provider: Provider; base: string; model: string; until: number }>();
-const TEMP_MODEL_MS = 15 * 60_000;
-
-/**
- * KI fragen: zuerst den zuletzt funktionierenden Ersatz, sonst den aktiven Anbieter; ist er überlastet
- * (auch nach seinen eigenen Ersatzmodellen), die anderen gespeicherten Anbieter.
- */
-export async function askAi(cid: number, messages: ReturnType<typeof buildMessages>) {
-  const keys = await listAiKeys(getPool(), cid, config.tokenKey);
-  if (!keys.length) throw new AiError('Kein KI-Schlüssel hinterlegt. Einrichten: /ki');
-  const active = keys[0]!.provider;
-  const t = tempModel.get(cid);
-  const temp = t && t.until > Date.now() && keys.some((k) => k.provider === t.provider && k.model === t.base) ? t : null;
-  const order = temp ? [...keys].sort((x, y) => Number(y.provider === temp.provider) - Number(x.provider === temp.provider)) : keys;
-  let lastErr: unknown;
-  for (const k of order) {
-    const start = temp && temp.provider === k.provider ? temp.model : k.model;
-    const client = createAiClient(k.provider, k.key, start);
-    try {
-      const raw = await client.chat(messages);
-      // Anbieter hat das Modell abgeschaltet und den Nachfolger genannt → dauerhaft merken
-      if (client.model && client.model !== start) await updateAiConfig(getPool(), cid, { model: client.model, provider: k.provider });
-      const used = client.usedModel ?? k.model;
-      if (k.provider !== active || used !== k.model) tempModel.set(cid, { provider: k.provider, base: k.model, model: used, until: Date.now() + TEMP_MODEL_MS });
-      else tempModel.delete(cid);
-      return { raw, provider: k.provider, fallback: k.provider !== active };
-    } catch (err) {
-      if (!(err instanceof AiError) || !err.transient) throw err;
-      lastErr = err;
-    }
-  }
-  throw lastErr;
-}
-
-/** Vorschläge für einen Kommentar: aus dem Cache oder neu (zählt gegen das Tageslimit). */
-async function suggestFor(cid: number, accountId: number, c: OpenComment, day: string, fresh = false) {
-  if (!fresh) {
-    const cached = await cachedSuggestions(getPool(), accountId, c.commentId, c.text);
-    if (cached?.length) return { list: cached, cached: true };
-  }
-  const cfg = await getAiConfig(getPool(), cid, config.tokenKey);
-  if (!cfg) throw new AiError('Kein KI-Schlüssel hinterlegt. Einrichten: /ki');
-  if (!(await takeUsage(getPool(), cid, day, DAILY_LIMIT))) throw new AiError(`Tageslimit von ${DAILY_LIMIT} KI-Anfragen erreicht. Morgen geht's weiter.`, 429);
-  const own = (await getApiAccount(getPool(), accountId))?.username ?? '';
-  const history = await threadHistory(getPool(), accountId, c, own);
-  const r = await askAi(cid, buildMessages({ ...c, history }, cfg.style));
-  const list = parseSuggestions(r.raw);
-  if (!list.length) throw new AiError('Die KI hat keine Vorschläge geliefert.');
-  await storeSuggestions(getPool(), accountId, c.commentId, c.text, list);
-  return { list, cached: false, via: r.fallback ? PROVIDERS[r.provider].label : undefined };
-}
+/** KI fragen (gemeinsam mit Webseite und Chat) */
+export const askAi = (cid: number, messages: Parameters<typeof sharedAskAi>[3]) => sharedAskAi(getPool(), config.tokenKey, cid, messages);
+const suggestFor = (cid: number, accountId: number, c: OpenComment, day: string, fresh = false) =>
+  sharedSuggestFor(getPool(), config.tokenKey, cid, accountId, c, day, fresh);
+const tempModel = { delete: forgetTempModel };
 
 function suggestionMessage(c: OpenComment, list: string[], cached: boolean, via?: string) {
   const post = c.permalink ? `<a href="${esc(c.permalink)}">Beitrag</a>` : 'Beitrag';
@@ -108,9 +63,7 @@ const suggestionKb = (c: OpenComment) =>
     .text('🔄 Neu erzeugen', `ai:re:${c.commentId}`);
 
 /** Einen offenen Kommentar per ID finden (für Buttons) */
-async function openComment(accountId: number, commentId: string) {
-  return (await unansweredComments(getPool(), accountId, 500)).find((c) => c.commentId === commentId) ?? null;
-}
+const openComment = (accountId: number, commentId: string) => sharedOpenComment(getPool(), accountId, commentId);
 
 // ---------- Einrichten ----------
 
@@ -220,28 +173,22 @@ aiReplies.on('message:text', async (ctx, next) => {
   const provider = detectProvider(text);
   if (!provider) return next();
   await ctx.deleteMessage().catch(() => {});
-  if (!(await aiUnlocked(ctx.customer!.id, ctx.from.id))) return ctx.reply(texts.aiLocked, { ...html, reply_markup: unlockKb('ai_replies') });
+  if (!(await aiUnlocked(ctx.customer!.id, ctx.from.id))) return ctx.reply(texts.aiLocked, { ...html, reply_markup: unlockKb('instagram_api') });
   const wait = await ctx.reply(`🔐 Schlüssel erhalten und aus dem Chat gelöscht. Ich prüfe ihn bei ${PROVIDERS[provider].label} …`);
-  try {
-    const model = await createAiClient(provider, text, null).pickModel();
-    await saveAiConfig(getPool(), cid, { provider, model, key: text, style: null }, config.tokenKey);
-    tempModel.delete(cid);
-    const others = (await listAiKeys(getPool(), cid, config.tokenKey)).filter((k) => k.provider !== provider);
-    await ctx.api.editMessageText(
-      ctx.chat.id, wait.message_id,
-      `✅ Verbunden mit <b>${PROVIDERS[provider].label}</b> · Modell <code>${esc(model)}</code> (jetzt aktiv)\n` +
-        (PROVIDERS[provider].free ? 'Kostenlos im Rahmen der Tageslimits des Anbieters.\n' : '⚠️ Bei diesem Anbieter fallen Kosten an.\n') +
-        (others.length
-          ? `\nAuch gespeichert: ${others.map((k) => PROVIDERS[k.provider].label).join(', ')}. Ist ${PROVIDERS[provider].label} überlastet, springt er ein. ` +
-            `Umschalten: /ki ${others[0]!.provider}\n`
-          : '') +
-        '\nJetzt ausprobieren: /antworten\nAlle Schlüssel und Einstellungen: /ki',
-      html,
-    );
-  } catch (err) {
-    const msg = err instanceof AiError && err.badKey ? 'Der Schlüssel wurde abgelehnt.' : (err as Error).message;
-    await ctx.api.editMessageText(ctx.chat.id, wait.message_id, `❌ ${esc(msg)}\n\nAnleitung: /ki`, html);
+  const r = await saveAiKey(getPool(), cid, text, config.tokenKey);
+  if (!r.ok) {
+    await ctx.api.editMessageText(ctx.chat.id, wait.message_id, `❌ ${esc(r.message)}\n\nAnleitung: /ki`, html);
+    return;
   }
+  tempModel.delete(cid);
+  await ctx.api.editMessageText(
+    ctx.chat.id, wait.message_id,
+    `✅ Verbunden mit <b>${r.label}</b> · Modell <code>${esc(r.model)}</code> (jetzt aktiv)\n` +
+      (r.free ? 'Kostenlos im Rahmen der Tageslimits des Anbieters.\n' : '⚠️ Bei diesem Anbieter fallen Kosten an.\n') +
+      (r.others.length ? `\nAuch gespeichert: ${r.others.join(', ')}. Ist ${r.label} überlastet, springt er ein. Umschalten: /ki\n` : '') +
+      '\nJetzt ausprobieren: /antworten\nAlle Schlüssel und Einstellungen: /ki',
+    html,
+  );
 });
 
 // ---------- Vorschläge ----------
@@ -250,7 +197,7 @@ aiReplies.command(['antworten', 'replies'], async (ctx, next) => {
   // Ohne KI-Freischaltung: /replies wie bisher als Liste der unbeantworteten Kommentare
   if (!(await aiUnlocked(ctx.customer!.id, ctx.from!.id))) {
     if (ctx.message?.text?.startsWith('/replies')) return next();
-    return ctx.reply(texts.aiLocked, { ...html, reply_markup: unlockKb('ai_replies') });
+    return ctx.reply(texts.aiLocked, { ...html, reply_markup: unlockKb('instagram_api') });
   }
   const cid = ctx.customer!.id;
   if (!(await getAiConfig(getPool(), cid, config.tokenKey))) return ctx.reply(texts.aiGuide, html);

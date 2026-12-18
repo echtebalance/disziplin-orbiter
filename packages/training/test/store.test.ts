@@ -6,7 +6,7 @@ import { getPool, closePool } from '@echte-balance/db';
 import {
   ensureTraining, listPlans, findPlan, addExercise, exercises, moveExercise, getExercise, toggleBodyweight,
   deleteExercise, insertSets, lastSets, history, bodyKg, saveBodyWeight, addCardio, cardioSummary, deleteCardio,
-  updateState, getState, todayInfo, importPlan, planAsText, copyPlan, type Session,
+  updateState, getState, todayInfo, importPlan, planAsText, copyPlan, exerciseOverview, type Session,
 } from '../src/store.ts';
 import { parsePlanText, formatPlanText, PLAN_TEMPLATE } from '../src/plan-text.ts';
 
@@ -106,16 +106,16 @@ test('Plan aus Textdatei: anlegen, ersetzen (gleiche ID), exportieren', { skip }
     const p = parsePlanText(PLAN_TEMPLATE);
     const plan = await importPlan(c, cid, p);
     const day1 = await exercises(c, plan.id, 0);
-    assert.deepEqual(day1.map((e) => e.name), ['Bankdrücken', 'Schrägbank Kurzhantel', 'Dips', 'Seitheben']);
-    assert.deepEqual(day1[0]!.target, [{ weight: 60, reps: '10' }, { weight: 70, reps: '8' }, { weight: 80, reps: '6' }]);
-    assert.equal(day1[2]!.bodyweight, true);
+    assert.deepEqual(day1.map((e) => e.name), ['Kniebeugen', 'Beinpresse', 'Rudern Langhantel', 'Beinheben', 'Wadenheben']);
+    assert.deepEqual(day1[0]!.target, [{ weight: 100, reps: '10' }, { weight: 120, reps: '8' }, { weight: 140, reps: '6' }]);
+    assert.equal(day1[3]!.bodyweight, true);
 
-    await insertSets(c, cid, { day: '2026-11-18', planId: plan.id, dayIdx: 0 }, 'Bankdrücken', [{ weight: 80, reps: 6, sets: 1 }]);
-    const v2 = parsePlanText(PLAN_TEMPLATE.replace('80kg x 6', '85kg x 5'));
+    await insertSets(c, cid, { day: '2026-11-18', planId: plan.id, dayIdx: 0 }, 'Kniebeugen', [{ weight: 100, reps: 6, sets: 1 }]);
+    const v2 = parsePlanText(PLAN_TEMPLATE.replace('140kg x 6', '145kg x 5'));
     const replaced = await importPlan(c, cid, v2, plan.id);
     assert.equal(replaced.id, plan.id, 'gleiche Plan-ID');
-    assert.equal((await exercises(c, plan.id, 0))[0]!.target?.[2]?.weight, 85);
-    assert.equal((await lastSets(c, cid, 'Bankdrücken', '2026-11-19', plan.id)).length, 1, 'Verlauf bleibt verknüpft');
+    assert.equal((await exercises(c, plan.id, 0))[0]!.target?.[2]?.weight, 145);
+    assert.equal((await lastSets(c, cid, 'Kniebeugen', '2026-11-19', plan.id)).length, 1, 'Verlauf bleibt verknüpft');
 
     const text = formatPlanText((await planAsText(c, cid, plan.id))!);
     assert.deepEqual(parsePlanText(text).days, v2.days);
@@ -128,12 +128,12 @@ test('Plan weitergeben: Kopie mit Herkunft, Original bleibt unverändert', { ski
     const copy = await copyPlan(c, admin, original.id, friend);
     assert.notEqual(copy.id, original.id);
     assert.equal(copy.origin_plan_id, original.id);
-    assert.equal((await listPlans(c, friend)).some((p) => p.name === 'Push Pull Beine'), true, 'Freund hat den Plan');
+    assert.equal((await listPlans(c, friend)).some((p) => p.name === '3er-Split'), true, 'Freund hat den Plan');
     // Freund ändert seine Kopie → Original unverändert
     const ex = (await exercises(c, copy.id, 0))[0]!;
     await deleteExercise(c, friend, ex.id);
-    assert.equal((await exercises(c, original.id, 0)).length, 4);
-    assert.equal((await exercises(c, copy.id, 0)).length, 3);
+    assert.equal((await exercises(c, original.id, 0)).length, 5);
+    assert.equal((await exercises(c, copy.id, 0)).length, 4);
     assert.deepEqual((await exercises(c, copy.id, 2))[0]!.target, (await exercises(c, original.id, 2))[0]!.target, 'Vorgaben kopiert');
   }));
 
@@ -155,4 +155,24 @@ test('Zyklus und laufende Einheit im Zustand', { skip }, () =>
     assert.equal(st.session?.ex[0]?.name, 'Kniebeuge');
     await updateState(c, cid, { session: { ...session, ts: session.ts - 11 * 3600 } });
     assert.equal((await getState(c, cid)).session, null, 'Einheit nach 10 Stunden abgelaufen');
+  }));
+
+test('Fortschritt pro Übung: letzter und bester Satz, bestes Gewicht je Woche', { skip }, () =>
+  withCustomers(async (c, cid) => {
+    const ins = (day: string, exercise: string, weight: number, reps: number) =>
+      c.query('INSERT INTO training.sets (customer_id, day, exercise, weight, reps, sets) VALUES ($1, $2, $3, $4, $5, 1)', [cid, day, exercise, weight, reps]);
+    await ins('2026-11-16', 'Bankdrücken', 60, 10);
+    await ins('2026-11-16', 'Bankdrücken', 70, 8);
+    await ins('2026-11-23', 'bankdrücken', 72.5, 6);
+    await ins('2026-11-23', 'Bankdrücken', 65, 10);
+    await ins('2026-11-20', 'Plank', 0, 45);
+    await ins('2026-10-01', 'Kniebeugen', 80, 8); // vor dem Zeitraum
+    const o = await exerciseOverview(c, cid, '2026-11-01');
+    assert.deepEqual(o.map((x) => x.name), ['Bankdrücken', 'Plank']);
+    const b = o[0]!;
+    assert.equal(b.lastDay, '2026-11-23');
+    assert.deepEqual(b.last, { weight: 65, reps: 10, sets: 1 });
+    assert.deepEqual(b.best, { weight: 72.5, reps: 6, day: '2026-11-23' });
+    assert.equal(b.days, 2);
+    assert.deepEqual(b.weeks, [{ week: '2026-11-16', weight: 70, reps: 8 }, { week: '2026-11-23', weight: 72.5, reps: 6 }]);
   }));

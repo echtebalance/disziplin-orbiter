@@ -4,14 +4,14 @@
 //   Zeit       eingetragene Minuten ÷ (Mindestzeit × Tage, an denen die Aufgabe dran war).
 //              Mehr Zeit an einem Tag gleicht weniger an einem anderen derselben Aufgabe aus.
 //   Wochensoll Wochensoll verteilt auf die Tage der Woche, an denen die Aufgabe dran ist
-//              (Arbeit: ohne freie Tage und Urlaub).
+//              (ohne freie Tage und Urlaub, wenn das Habit dort pausiert).
 //   Training   an Tagen mit Sätzen: abgeschlossene Übungen ÷ Übungen im Plan;
 //              an Tagen ohne Sätze: Zeit (Trainingszeit oder Ausdauer) ÷ Mindestzeit.
 // Gesamtquote: Jede Aufgabe zählt höchstens 100 %, gewichtet nach ihren Tagen. So gleicht
 // eine Aufgabe mit 200 % keine andere aus.
 import type { Queryable } from '@echte-balance/db';
 import { addDays, dayNum, dd, dowOf, numDay, weekStart, type LocalNow } from './time.ts';
-import { countVacationDays, firstLogDays, listHabits, logsBetween, type Habit, type LogEntry } from './store.ts';
+import { countVacationDays, firstLogDays, goalOf, runsOnFree, listHabits, logsBetween, getSettings, pausedDays, type Habit, type LogEntry } from './store.ts';
 
 export type ScoreMode = 'time' | 'weekly' | 'exercises';
 
@@ -51,7 +51,7 @@ export type TrainingDayFn = (day: string) => boolean | null;
 
 export interface StatsOptions {
   trainingDay?: TrainingDayFn;
-  /** Tag ist frei oder Urlaub (Arbeit pausiert) */
+  /** Tag ist frei oder Urlaub (Habits ohne „läuft an freien Tagen“ pausieren) */
   pausedDay?: (day: string) => boolean;
   /** Training: pro Tag abgeschlossene und geplante Übungen */
   exercisesByDay?: Map<string, { done: number; planned: number }>;
@@ -72,6 +72,20 @@ export function applies(h: Habit, day: string, trainingDay?: TrainingDayFn): boo
 }
 
 const isTraining = (h: Habit) => h.key === 'training';
+
+/**
+ * Tag geschafft (für Chat-XP): alle an diesem Tag fälligen Habits erledigt. Fällig nach Wochentagen; an freien Tagen
+ * und im Urlaub nur Habits, die dann laufen. Training zählt auch als „übersprungen“ (Ruhetag im Trainingszyklus).
+ * Ohne fällige Habits: nicht geschafft.
+ */
+export async function dayComplete(db: Queryable, customerId: number, day: string): Promise<boolean> {
+  const [habits, s] = await Promise.all([listHabits(db, customerId, true), getSettings(db, customerId)]);
+  const paused = (await pausedDays(db, customerId, s, day, day)).has(day);
+  const due = habits.filter((h) => applies(h, day) && !(!runsOnFree(h) && paused));
+  if (!due.length) return false;
+  const logs = new Map((await logsBetween(db, customerId, day, day)).map((l) => [l.habit_id, l.status]));
+  return due.every((h) => logs.get(h.id) === 'done' || (isTraining(h) && logs.get(h.id) === 'skipped'));
+}
 
 export async function computeStats(
   db: Queryable,
@@ -95,7 +109,7 @@ export async function computeStats(
   const firstTrainingDay = [...(opts.exercisesByDay?.keys() ?? []), ...(opts.cardioByDay?.keys() ?? [])].sort()[0];
 
   const isDue = (h: Habit, day: string) =>
-    applies(h, day, opts.trainingDay) && !(h.category === 'work' && opts.pausedDay?.(day));
+    applies(h, day, opts.trainingDay) && !(!runsOnFree(h) && opts.pausedDay?.(day));
 
   /** Tage im Zeitraum (bis heute), an denen die Aufgabe gewertet wird */
   function plannedDays(h: Habit, hl: Map<string, LogEntry>): string[] {
@@ -149,7 +163,9 @@ export async function computeStats(
       const counted = daySet.has(day);
       if (isTraining(h) && (opts.exercisesByDay || opts.cardioByDay)) {
         const ex = opts.exercisesByDay?.get(day);
-        if (ex && ex.done > 0) {
+        const time = Math.max(logMin, opts.cardioByDay?.get(day) ?? 0); // nicht doppelt zählen
+        // mit eigenem Ziel zählt die Zeit, sobald eine da ist; Sätze nur ohne Zeit (HABIT_ZIEL_ENTWURF 3)
+        if (ex && ex.done > 0 && !(h.goal_min && time > 0)) {
           const planned = Math.max(ex.planned, ex.done);
           st.mode = 'exercises';
           st.exDone += ex.done;
@@ -160,9 +176,8 @@ export async function computeStats(
           st.minutes += logMin;
           continue;
         }
-        const time = Math.max(logMin, opts.cardioByDay?.get(day) ?? 0); // nicht doppelt zählen
         if (time > 0) {
-          score += h.min_min ? time / h.min_min : 1;
+          score += goalOf(h) ? time / goalOf(h) : 1;
           st.done++;
           st.entered++;
           st.minutes += time;
@@ -185,13 +200,13 @@ export async function computeStats(
     st.planned = Math.max(days.length, st.entered);
     st.missing = Math.max(0, st.planned - st.entered);
     if (isTraining(h) && (opts.exercisesByDay || opts.cardioByDay)) {
-      st.goalMin = st.planned * h.min_min;
+      st.goalMin = st.planned * goalOf(h);
       st.pct = st.planned ? Math.round((score / st.planned) * 100) : null;
     } else if (h.weekly_goal_min) {
       st.goalMin = Math.round([...allDays].reduce((a, d) => a + (daySet.has(d) || hl.has(d) ? weeklyShare(h, d) : 0), 0));
       st.pct = st.goalMin ? Math.round((st.minutes / st.goalMin) * 100) : null;
     } else {
-      st.goalMin = st.planned * h.min_min;
+      st.goalMin = st.planned * goalOf(h);
       st.pct = st.goalMin ? Math.round((st.minutes / st.goalMin) * 100) : null;
     }
     minutesByCategory[h.category] += st.minutes;

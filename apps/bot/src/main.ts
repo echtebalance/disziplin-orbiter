@@ -1,7 +1,7 @@
 // Kunden-Bot von echte_balance. Start: npm run bot:dev
 import { Bot } from 'grammy';
 import { closePool, getPool } from '@echte-balance/db';
-import { config } from './config.ts';
+import { config, linkFor } from './config.ts';
 import { account } from './account.ts';
 import { admin } from './admin.ts';
 import { unlock } from './unlock.ts';
@@ -44,6 +44,25 @@ clearTimeout(slow);
 // Befehlsmenü in Telegram: Standard für alle, eigenes Menü für Freigeschaltete und den Admin.
 // Nicht kritisch: Schlägt es fehl (z. B. kurzer Telegram-Ausfall), läuft der Bot trotzdem.
 await syncAllCommands(bot.api).catch((err) => console.warn('Befehlsmenü konnte nicht gesetzt werden:', err.message));
+// Chat als Mini App: Knopf "💬 Chat" links neben dem Eingabefeld, für alle (auch ohne Bot-Code)
+if (config.chatUrl) {
+  await bot.api
+    .setChatMenuButton({ menu_button: { type: 'web_app', text: '💬 Chat', web_app: { url: config.chatUrl } } })
+    .then(() => console.log(`💬 Chat-Knopf zeigt auf ${config.chatUrl}`))
+    .catch((err) => console.warn('Chat-Knopf konnte nicht gesetzt werden:', err.message));
+  // Wartungsschild: eigener Chat-Knopf für den Admin mit Zugang (alle anderen sehen das Schild)
+  const adminUrl = linkFor(config.chatUrl, config.adminId);
+  if (adminUrl !== config.chatUrl) {
+    await bot.api.setChatMenuButton({ chat_id: config.adminId, menu_button: { type: 'web_app', text: '💬 Chat', web_app: { url: adminUrl } } })
+      .catch((err) => console.warn('Chat-Knopf (Admin) konnte nicht gesetzt werden:', err.message));
+  } else {
+    // ohne Schlüssel (WARTUNG_KEY): Admin-Knopf zurück auf den normalen (entfernt einen alten mit Zugang)
+    await bot.api.setChatMenuButton({ chat_id: config.adminId }).catch(() => {});
+  }
+} else {
+  // Kein Chat eingestellt: normales Befehlsmenü (entfernt einen alten Chat-Knopf, z. B. nach einem Test)
+  await bot.api.setChatMenuButton({ menu_button: { type: 'commands' } }).catch(() => {});
+}
 
 const stopScheduler = startScheduler(bot.api);
 

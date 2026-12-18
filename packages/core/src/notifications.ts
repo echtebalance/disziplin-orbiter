@@ -44,3 +44,21 @@ export async function claimNotification(db: Queryable, customerId: number, kind:
   );
   return (r.rowCount ?? 0) > 0;
 }
+
+/**
+ * Wohin Berichte (Woche, Monat, Jahr, Instagram-Tagesnachricht) gehen (docs/WUNSCHLISTE_DEZ_ENTWURF.md 2.4):
+ * bot = Telegram (Standard), beides = Telegram und Postfach, postfach = nur Postfach (im Chat sofort sichtbar).
+ * Ohne Chatnamen gibt es kein Postfach, dann immer Telegram.
+ */
+export const REPORT_TARGETS = ['bot', 'beides', 'postfach'] as const;
+export type ReportTarget = (typeof REPORT_TARGETS)[number];
+const REPORT_DEFAULT: NotificationSetting = { enabled: true, localTime: null, options: { target: 'bot' } };
+
+export async function reportTarget(db: Queryable, customerId: number): Promise<ReportTarget> {
+  const t = (await getNotification(db, customerId, 'report_target', REPORT_DEFAULT)).options.target;
+  return REPORT_TARGETS.includes(t as ReportTarget) ? (t as ReportTarget) : 'bot';
+}
+
+export async function setReportTarget(db: Queryable, customerId: number, target: ReportTarget): Promise<void> {
+  await setNotification(db, customerId, 'report_target', { ...REPORT_DEFAULT, options: { target } });
+}

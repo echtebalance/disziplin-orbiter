@@ -3,11 +3,13 @@
 // Statt exakter Minuten gibt es Zeitfenster: Ist der Bot kurz aus, kommt die Nachricht beim Start nach.
 import { InlineKeyboard, type Api } from 'grammy';
 import { getPool } from '@echte-balance/db';
-import { claimNotification, getNotification } from '@echte-balance/core/notifications';
+import { pruneVisitors } from '@echte-balance/core/customers';
+import { claimNotification, getNotification, reportTarget } from '@echte-balance/core/notifications';
+import { htmlToMail, memberOfCustomer, sendSystemMail } from '@echte-balance/website/mail';
 import { addDays, dayNum, nowIn, toMin, weekLabel, weekStart, fmtRange, type LocalNow } from '@echte-balance/planner/time';
 import {
   addVacationDay, eventsFrom, getSettings, getWeekFree, listHabits, logsBetween, markEventSent,
-  onVacation, plannerCustomers, updateSettings, workPaused, VACATION_OPEN,
+  onVacation, plannerCustomers, runsOnFree, updateSettings, workPaused, VACATION_OPEN,
 } from '@echte-balance/planner/store';
 import { applies, currentPeriod, previousPeriod } from '@echte-balance/planner/stats';
 import { bodyWeightAskers, recentBodyWeights, updateState } from '@echte-balance/training/store';
@@ -31,6 +33,18 @@ const LATE_WINDOW = 180; // Minuten: Rückfragen und Berichte holt der Bot bis z
 type Send = (text: string, kb?: InlineKeyboard) => Promise<unknown>;
 const inWindow = (now: LocalNow, at: number, len: number) => now.minutes >= at && now.minutes < at + len;
 
+/**
+ * Bericht je nach Einstellung nach Telegram, ins Postfach oder beides (Mein Bot › Alarme und Erinnerungen).
+ * Ohne Chatnamen (kein Postfach) immer Telegram. Im Chat zeigt der Chat-Server neue Briefe sofort an.
+ */
+export async function deliverReport(cid: number, subject: string, html: string, send: Send): Promise<void> {
+  const db = getPool();
+  const target = await reportTarget(db, cid);
+  const member = target === 'bot' ? null : await memberOfCustomer(db, cid);
+  if (member) await sendSystemMail(db, member, subject, htmlToMail(html));
+  if (!member || target === 'beides') await send(html);
+}
+
 export async function tickCustomer(cid: number, now: LocalNow, send: Send) {
   const db = getPool();
   const once = (kind: string, ref: string) => claimNotification(db, cid, kind, ref);
@@ -51,7 +65,7 @@ export async function tickCustomer(cid: number, now: LocalNow, send: Send) {
     const logged = new Set((await logsBetween(db, cid, now.day, now.day)).map((l) => l.habit_id));
     const paused = await workPaused(db, cid, s, now.day);
     for (const h of habits) {
-      if (logged.has(h.id) || (h.category === 'work' && paused)) continue;
+      if (logged.has(h.id) || (!runsOnFree(h) && paused)) continue;
       const start = toMin(h.start_time!);
       if (inWindow(now, start, START_WINDOW) && (await once('habit_start', `${h.id}:${now.day}`))) {
         // Training mit aktivem Plan: direkt die geführte Einheit starten
@@ -98,16 +112,37 @@ export async function tickCustomer(cid: number, now: LocalNow, send: Send) {
   const wk = await getNotification(db, cid, 'weekly_report', NOTIFY_DEFAULTS.weekly_report);
   if (wk.enabled && now.dow === 6 && inWindow(now, toMin(wk.localTime ?? '20:00'), LATE_WINDOW) && (await once('weekly_report', weekStart(now.day)))) {
     const per = currentPeriod('woche', now);
-    await send(await statsFor(cid, per.title, per.from, per.to, now.day));
+    await deliverReport(cid, `📊 Wochenbericht ${per.title}`.slice(0, 80), await statsFor(cid, per.title, per.from, per.to, now.day), send);
   }
   const mo = await getNotification(db, cid, 'monthly_report', NOTIFY_DEFAULTS.monthly_report);
   const moAt = toMin(mo.localTime ?? '08:00');
   if (mo.enabled && now.day.endsWith('-01') && inWindow(now, moAt, LATE_WINDOW) && (await once('monthly_report', now.day))) {
     const per = previousPeriod('monat', now);
-    await send(await statsFor(cid, `Monat ${per.title.slice(9)}`, per.from, per.to, now.day));
+    await deliverReport(cid, `🗓 Monatsbericht ${per.title.slice(9)}`.slice(0, 80), await statsFor(cid, `Monat ${per.title.slice(9)}`, per.from, per.to, now.day), send);
     if (now.day.endsWith('-01-01') && (await once('yearly_report', now.day))) {
       const y = previousPeriod('jahr', now);
-      await send(await statsFor(cid, `Jahr ${y.title.slice(8)}`, y.from, y.to, now.day));
+      await deliverReport(cid, `🏆 Jahresbericht ${y.title.slice(8)}`.slice(0, 80), await statsFor(cid, `Jahr ${y.title.slice(8)}`, y.from, y.to, now.day), send);
+    }
+  }
+}
+
+/**
+ * Rundschreiben (Seite, /rundschreiben im Bot oder Chat) an alle mit Bot-Konto, jedes nur einmal.
+ * Nur die der letzten 2 Stunden, damit nach einem langen Ausfall keine alten mehr kommen.
+ */
+async function sendBroadcasts(sender: (telegramUserId: number) => Send) {
+  const db = getPool();
+  const { rows: list } = await db.query(
+    `SELECT id, text FROM chat.broadcasts WHERE created_at > now() - interval '2 hours' ORDER BY id`,
+  );
+  if (!list.length) return;
+  const { rows: people } = await db.query(
+    'SELECT id, telegram_user_id FROM core.customers WHERE deleted_at IS NULL AND telegram_user_id IS NOT NULL',
+  );
+  for (const b of list) {
+    for (const p of people) {
+      if (!(await claimNotification(db, Number(p.id), 'broadcast', String(b.id)))) continue;
+      await sender(Number(p.telegram_user_id))(`📢 <b>Rundschreiben von echte BΛLΛNCΣ</b>\n\n${esc(b.text)}`).catch(() => {});
     }
   }
 }
@@ -165,7 +200,7 @@ export async function tickInstagram(c: { accountId: number; customerId: number; 
     if (list.length) parts.push(neglectedText(list, ne.rules, 10) + '\n→ /vergessen');
   }
   if (!parts.length) return; // nichts offen → keine Nachricht
-  await send(parts.join('\n\n') + '\n\n<i>Einstellen: /benachrichtigung</i>');
+  await deliverReport(c.customerId, '📸 Instagram heute', parts.join('\n\n') + '\n\n<i>Einstellen: /benachrichtigung</i>', send);
 }
 
 /** Tägliche Gewichtsabfrage (nur wer sie mit /gewicht an eingeschaltet hat) */
@@ -194,9 +229,12 @@ export function startScheduler(api: Api): () => void {
       if (prunedOn !== today) {
         prunedOn = today;
         await pruneApiCalls(getPool()).catch(() => {}); // API-Protokoll älter als 30 Tage
+        await pruneVisitors(getPool()).catch(() => {}); // Besucher ohne Konto nach 90 Tagen
       }
       const sender = (telegramUserId: number): Send => (text, kb) =>
         api.sendMessage(telegramUserId, text, { parse_mode: 'HTML', reply_markup: kb, link_preview_options: { is_disabled: true } });
+      // Rundschreiben kommen von der Webseite (nicht Teil dieses Repos)
+      void sendBroadcasts;
       for (const c of await plannerCustomers(getPool())) {
         try {
           await tickCustomer(c.id, nowIn(c.timezone), sender(c.telegramUserId));

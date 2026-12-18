@@ -50,3 +50,23 @@ test('Termine: Fehler werden verständlich gemeldet', () => {
   assert.throws(() => parseTermin('Arzt 31.02. 8:00', now), /Ungültiges Datum/);
   assert.throws(() => parseTermin('Arzt morgen später', now), /Uhrzeit/);
 });
+
+test('Arbeit in Stunden: bloße Zahl = Stunden, sonst wie Minuten-Angabe', async () => {
+  const { parseHours } = await import('../src/time.ts');
+  assert.equal(parseHours('8'), 480);
+  assert.equal(parseHours('7,5'), 450);
+  assert.equal(parseHours('7.5'), 450);
+  assert.equal(parseHours('7:30'), 450);
+  assert.equal(parseHours('45min'), 45);
+  assert.equal(parseHours('x'), null);
+});
+
+test('Zeit-Knöpfe: Ziel immer dabei, Wochensoll pro Tag, eigene Knöpfe bleiben', async () => {
+  const { timeButtons, dailyGoal } = await import('../src/store.ts');
+  const base = { min_min: 30, max_min: 60, buttons: null, goal_min: null, weekly_goal_min: null, days: [1, 2, 3, 4, 5] };
+  assert.deepEqual(timeButtons(base), [30, 45, 60]);
+  assert.deepEqual(timeButtons({ ...base, min_min: 240, max_min: 540, goal_min: 360 }), [240, 360, 540]);
+  assert.deepEqual(timeButtons({ ...base, buttons: [20, 40], goal_min: 30 }), [20, 30, 40]);
+  assert.equal(dailyGoal({ ...base, weekly_goal_min: 1800 }), 360);
+  assert.deepEqual(timeButtons({ ...base, min_min: 240, max_min: 540, weekly_goal_min: 1800 }), [240, 360, 540]);
+});

@@ -20,6 +20,7 @@
   "devDependencies": {
     "@types/node": "^24.0.0",
     "@types/pg": "^8.11.0",
+    "@types/ws": "^8.18.2",
     "typescript": "^5.9.0"
   },
   "description": "Jarvis - Telegram-Bot für Habits, Training und Instagram (Meta-API) / Telegram bot for habits, training and Instagram",

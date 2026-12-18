@@ -37,6 +37,47 @@ export async function withTransaction<T>(fn: (client: pg.PoolClient) => Promise<
   }
 }
 
+/** Bereiche für Sperren (erste Zahl der Advisory-Sperre), damit sich Sperren verschiedener Dinge nie stören. */
+export const LOCK = {
+  /** Chat-Taler eines Mitglieds */
+  wallet: 1,
+  /**
+   * Charaktere anlegen und löschen (eine Sperre für alle, wegen der Fraktionsbalance) und Änderungen am Helden.
+   * Braucht ein Vorgang beide Sperren (z. B. Punkte für Taler kaufen): immer erst rpgCharacters, dann wallet.
+   */
+  rpgCharacters: 2,
+} as const;
+
+/**
+ * fn unter Sperre: Wer dieselben Schlüssel sperrt, wartet, bis die Transaktion fertig ist.
+ * Mehrere ids werden sortiert gesperrt (keine gegenseitige Blockade).
+ * - db ist der Pool: eigene Transaktion, fn bekommt den Client dieser Transaktion.
+ * - db ist ein Client: der Aufrufer hat schon BEGIN gemacht (z. B. Tests); die Sperre gilt bis zu seinem Ende.
+ *   Dieselbe Verbindung darf mehrfach sperren, verschachtelte Aufrufe sind also erlaubt.
+ * Innerhalb von fn immer den übergebenen Client benutzen, nie den Pool (sonst wartet man auf sich selbst).
+ */
+export async function withLock<T>(db: Queryable, space: number, ids: number[], fn: (c: Queryable) => Promise<T>): Promise<T> {
+  const lock = async (c: Queryable) => {
+    for (const id of [...new Set(ids)].sort((a, b) => a - b)) {
+      await c.query('SELECT pg_advisory_xact_lock($1::int, ($2::bigint % 2147483647)::int)', [space, id]);
+    }
+    return fn(c);
+  };
+  if (!(db instanceof pg.Pool)) return lock(db);
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await lock(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 export async function closePool(): Promise<void> {
   await pool?.end();
   pool = undefined;

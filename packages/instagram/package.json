@@ -8,7 +8,11 @@
     "./csv": "./src/csv.ts",
     "./meta-api": "./src/meta-api.ts",
     "./comments": "./src/comments.ts",
-    "./ai": "./src/ai.ts"
+    "./ai": "./src/ai.ts",
+    "./console": "./src/console.ts",
+    "./tracker": "./src/tracker.ts",
+    "./suggest": "./src/suggest.ts",
+    "./connect": "./src/connect.ts"
   },
   "dependencies": {
     "@echte-balance/core": "*",

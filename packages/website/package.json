@@ -1,0 +1,13 @@
+{
+  "name": "@echte-balance/website",
+  "private": true,
+  "type": "module",
+  "description": "Platzhalter: die Webseite (Anmeldung, Postfach, News, Zugangscodes) ist nicht Teil dieses Repos",
+  "exports": {
+    "./access-codes": "./src/access-codes.ts",
+    "./auth": "./src/auth.ts",
+    "./mail": "./src/mail.ts",
+    "./site": "./src/site.ts"
+  },
+  "dependencies": { "@echte-balance/db": "*" }
+}

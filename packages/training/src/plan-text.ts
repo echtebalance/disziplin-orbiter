@@ -1,9 +1,9 @@
 // Trainingsplan als einfache Textdatei (Trainingsplan.txt): einlesen und ausgeben.
 //
 // Format (Groß-/Kleinschreibung egal, # leitet Kommentare ein):
-//   Plan: Push Pull Beine
+//   Plan: 3er-Split
 //   Zyklus: 3 1                                  3 Trainingstage, danach 1 Tag Pause
-//   Tag 1: Push
+//   Tag 1: Beine/Rücken/Bauch
 //   Bankdrücken: 60kg x 10, 70kg x 8, 80kg x 6   Gewicht x Wiederholungen je Satz
 //   Schrägbank: 3x10 @ 24kg                      Sätze x Wiederholungen @ Gewicht
 //   Kniebeuge: 100x5x5                           Gewicht x Wiederholungen x Sätze (wie beim Eintragen)
@@ -11,6 +11,7 @@
 //   Seitheben: 3x12-15 @ 8kg                     Wiederholungsbereich
 //   Plank (KG): 3x60s                            Sekunden
 //   Face Pulls                                   ohne Vorgabe
+//   + Bizeps-Curls: 3x12                         + = Power-Satz mit der Übung davor
 //
 // Bei "AxB" ohne kg/@: A bis 10 = Sätze x Wiederholungen, sonst Gewicht x Wiederholungen.
 // Die Vorschau im Bot zeigt, wie jede Zeile verstanden wurde.
@@ -23,6 +24,8 @@ export interface PlanTextExercise {
   name: string;
   bodyweight: boolean;
   targets: TargetSet[];
+  /** Power-Satz: mit der nächsten Übung verbunden */
+  linkNext?: boolean;
 }
 export interface PlanTextDay {
   name: string;
@@ -99,7 +102,10 @@ export function parsePlanText(text: string, fallbackName = 'Importierter Plan'):
   };
 
   lines.forEach((rawLine, idx) => {
-    const line = rawLine.replace(/\s+#.*$/, '').replace(/^#.*$/, '').replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim();
+    let line = rawLine.replace(/\s+#.*$/, '').replace(/^#.*$/, '').replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim();
+    // "+ Übung" = Power-Satz mit der Übung davor
+    const plus = /^\+/.test(line);
+    if (plus) line = line.replace(/^\+\s*/, '');
     if (!line) return;
     let m: RegExpMatchArray | null;
     if ((m = line.match(/^plan\s*:\s*(.+)$/i))) {
@@ -135,6 +141,8 @@ export function parsePlanText(text: string, fallbackName = 'Importierter Plan'):
     }
     const day = current();
     if (day.exercises.length >= LIMITS.exercisesPerDay) throw new PlanTextError(`Maximal ${LIMITS.exercisesPerDay} Übungen pro Tag (${day.name}).`);
+    const prev = day.exercises[day.exercises.length - 1];
+    if (plus && prev) prev.linkNext = true;
     day.exercises.push({ name: exName.slice(0, LIMITS.exercise), bodyweight: bodyweight || !!parsed?.bodyweight, targets: parsed?.targets ?? [] });
   });
 
@@ -171,16 +179,18 @@ export function formatPlanText(plan: { name: string; trainDays: number; restDays
   const out = [
     `# Trainingsplan für BΛLΛNCΣ - anpassen und als Datei an den Bot schicken.`,
     `# Format: Gewicht x Wdh. je Satz (60kg x 10, 70kg x 8) oder Sätze x Wdh. @ Gewicht (3x10 @ 24kg); (KG) = Körpergewicht`,
+    `# + vor einer Übung = Power-Satz mit der Übung davor`,
     '',
     `Plan: ${plan.name}`,
     `Zyklus: ${plan.trainDays} ${plan.restDays}`,
   ];
   plan.days.forEach((d, i) => {
     out.push('', `Tag ${i + 1}: ${d.name}`);
-    for (const e of d.exercises) {
+    d.exercises.forEach((e, j) => {
       const t = formatTargets(e.targets, e.bodyweight);
-      out.push(`${e.name}${e.bodyweight ? ' (KG)' : ''}${t ? `: ${t}` : ''}`);
-    }
+      const plus = j > 0 && d.exercises[j - 1]!.linkNext ? '+ ' : '';
+      out.push(`${plus}${e.name}${e.bodyweight ? ' (KG)' : ''}${t ? `: ${t}` : ''}`);
+    });
   });
   return out.join('\n') + '\n';
 }
@@ -188,24 +198,25 @@ export function formatPlanText(plan: { name: string; trainDays: number; restDays
 export const PLAN_TEMPLATE = `# Trainingsplan für BΛLΛNCΣ - einfach anpassen und als Datei an den Bot schicken.
 # Alles hinter # wird ignoriert.
 
-Plan: Push Pull Beine
+Plan: 3er-Split
 Zyklus: 3 1                                     # 3 Trainingstage, danach 1 Tag Pause
 
-Tag 1: Push
-Bankdrücken: 60kg x 10, 70kg x 8, 80kg x 6      # Gewicht x Wiederholungen je Satz
-Schrägbank Kurzhantel: 3x10 @ 24kg              # 3 Sätze à 10 Wdh. mit 24 kg
-Dips (KG): 3x12                                 # (KG) = Körpergewichtsübung
-Seitheben: 3x12-15 @ 8kg                        # Wiederholungsbereich
+Tag 1: Beine/Rücken/Bauch
+Kniebeugen: 100kg x 10, 120kg x 8, 140kg x 6    # Gewicht x Wiederholungen je Satz
+Beinpresse: 10x10 @ 150kg                       # 10 Sätze à 10 Wdh. mit 150 kg
+Rudern Langhantel: 4x10 @ 80kg
+Beinheben (KG): 4x15                            # (KG) = Körpergewichtsübung
+Wadenheben: 4x15-20 @ 120kg                     # Wiederholungsbereich
 
-Tag 2: Pull
-Klimmzüge (KG): 4x8
-Rudern Langhantel: 4x10 @ 60kg
-Bizeps Curls: 3x12 @ 14kg
+Tag 2: Oberkörper/Schultern/oberer Rücken
+Bankdrücken: 4x10 @ 80kg
+Schulterdrücken Kurzhantel: 4x10 @ 26kg
+Klimmzüge (KG): 4x10
 Face Pulls                                      # ohne Vorgabe
 
-Tag 3: Beine
-Kniebeugen: 60kg x 10, 80kg x 8, 100kg x 6, 100kg x 6
-Beinpresse: 3x12 @ 150kg
-Wadenheben: 100x15x4                            # Gewicht x Wdh. x Sätze
-Plank (KG): 3x60s                               # Sekunden statt Wiederholungen
+Tag 3: Bizeps/Trizeps/Bauch
+Bizeps Curls: 4x12 @ 18kg
+Dips (KG): 4x15
+Trizepsdrücken Kabel: 30x12x4                   # Gewicht x Wdh. x Sätze
+Plank (KG): 3x90s                               # Sekunden statt Wiederholungen
 `;

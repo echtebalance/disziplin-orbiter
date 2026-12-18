@@ -2,10 +2,11 @@
 // der Admin schaltet mit einem Tipp frei. Gesperrte Funktionen zeigen denselben Button.
 import { Composer, InlineKeyboard } from 'grammy';
 import { getPool } from '@echte-balance/db';
-import { activeModules, decideUnlock, getCustomerById, requestUnlock, type Module } from '@echte-balance/core/customers';
+import { activeModules, decideUnlock, getCustomerById, requestUnlock, unlockStates, type Module } from '@echte-balance/core/customers';
 import { config } from './config.ts';
 import { esc, type BotContext } from './context.ts';
 import { setUserCommands } from './commands.ts';
+import { sendRequest } from './account.ts';
 
 export const unlock = new Composer<BotContext>();
 
@@ -21,41 +22,52 @@ export const EXTRAS: Extra[] = [
   {
     module: 'instagram_api',
     label: '📸 Instagram-Tracker',
-    desc: 'Über die offizielle Meta-API: wer bei dir aktiv ist, wem du antworten solltest und wen du schon zu lange vergessen hast. Mit täglicher Zusammenfassung zu deiner Uhrzeit.',
-    next: 'So geht es weiter: /meta zeigt dir, wie du dein Instagram verbindest. Danach /status und /unbeantwortet.',
-  },
-  {
-    module: 'ai_replies',
-    label: '🤖 KI-Antwortvorschläge',
-    desc: 'Fünf passende Antworten je Kommentar, abgestimmt auf deinen Beitrag. Braucht den Instagram-Tracker.',
-    next: 'So geht es weiter: /ki zeigt dir, wie du einen kostenlosen KI-Schlüssel verbindest. Danach /antworten.',
-    requires: 'instagram_api',
+    desc: 'Über die offizielle Meta-API: /status zeigt dir jeden Tag, wer bei dir aktiv ist. Mit /neu findest du neue Leute und /replies zeigt dir, wer auf deine Antwort wartet. Dazu eine tägliche Zusammenfassung zu deiner Uhrzeit.',
+    next: 'So geht es weiter: /meta zeigt dir, wie du dein Instagram verbindest. Danach /status, /neu und /replies.',
   },
 ];
-const extraOf = (m: string) => EXTRAS.find((e) => e.module === m) ?? null;
+// KI-Antwortvorschläge gehören zum Tracker. Alte Buttons und Anfragen mit ai_replies laufen über den Tracker.
+const extraOf = (m: string) => EXTRAS.find((e) => e.module === (m === 'ai_replies' ? 'instagram_api' : m)) ?? null;
 
 /** Button "Freischaltung anfragen" für gesperrte Funktionen */
 export const unlockKb = (module: Module) => new InlineKeyboard().text('🙋 Freischaltung anfragen', `unl:req:${module}`);
 
 unlock.command(['freischaltung', 'extras'], async (ctx) => {
-  const have = new Set(await activeModules(getPool(), ctx.customer!.id));
+  const states = await unlockStates(getPool(), ctx.customer!.id, EXTRAS.map((e) => e.module));
   const isAdmin = ctx.from!.id === config.adminId;
   const kb = new InlineKeyboard();
   const lines = EXTRAS.map((e) => {
-    const on = isAdmin || have.has(e.module);
-    if (!on) kb.text(`🙋 ${e.label} anfragen`, `unl:req:${e.module}`).row();
-    return `${on ? '✅' : '🔒'} <b>${e.label}</b>\n${esc(e.desc)}`;
+    const st = states.find((s) => s.module === e.module);
+    const on = isAdmin || !!st?.on;
+    const pending = !on && !!st?.pendingSince;
+    if (!on && !pending) kb.text(`🙋 ${e.label} anfragen`, `unl:req:${e.module}`).row();
+    return `${on ? '✅' : pending ? '⏳' : '🔒'} <b>${e.label}</b>${pending ? ' <i>(angefragt, du bekommst Bescheid)</i>' : ''}\n${esc(e.desc)}`;
   });
+  kb.text(PLAN_PROMPT, 'pln:req');
   await ctx.reply(
     `🔓 <b>Extras</b>\n\n${lines.join('\n\n')}\n\n` +
-      `💪 <b>Fertige Trainings- und Recovery-Pläne</b>\nSchreib einfach, was du suchst: <code>/anfrage Ich hätte gern einen Plan für …</code>` +
-      (kb.inline_keyboard.length ? '\n\nTippe an, was du freigeschaltet haben möchtest:' : ''),
-    { parse_mode: 'HTML', reply_markup: kb.inline_keyboard.length ? kb : undefined },
+      `💪 <b>Fertige Trainings- und Recovery-Pläne</b>\nRaffiniert durchdacht mit der Hilfe von Olympia-Sportlern. ` +
+      `Bei Zusage landet der Plan direkt in deinem Training.\n\nTippe an, was du anfragen möchtest:`,
+    { parse_mode: 'HTML', reply_markup: kb },
   );
 });
 
+// Trainingsplan anfragen: der Orbiter fragt nach, die Antwort geht als Anfrage an den Betreiber (wie /anfrage)
+const PLAN_PROMPT = '💪 Trainingsplan anfragen';
+unlock.callbackQuery('pln:req', async (ctx) => {
+  await ctx.answerCallbackQuery();
+  await ctx.reply(`${PLAN_PROMPT}\n\nTraining oder Recovery? Dein Ziel und wie oft pro Woche? Antworte einfach auf diese Nachricht.`, {
+    reply_markup: { force_reply: true, input_field_placeholder: 'z. B. Muskelaufbau 4x pro Woche' },
+  });
+});
+unlock.on('message:text', async (ctx, next) => {
+  const r = ctx.message.reply_to_message;
+  if (!ctx.customer || r?.from?.id !== ctx.me.id || !r.text?.startsWith(PLAN_PROMPT) || ctx.message.text.startsWith('/')) return next();
+  await sendRequest(ctx, `💪 Trainingsplan: ${ctx.message.text.trim()}`);
+});
+
 unlock.callbackQuery(/^unl:req:(instagram_api|ai_replies)$/, async (ctx) => {
-  const module = ctx.match[1] as Module;
+  const module: Module = 'instagram_api'; // KI gehört zum Tracker (alte KI-Buttons fragen ihn an)
   const e = extraOf(module)!;
   const cid = ctx.customer!.id;
   await ctx.answerCallbackQuery();

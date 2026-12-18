@@ -172,7 +172,7 @@ export function createMetaClient(
       const found = (ig: any): IgMe => ({ userId: String(ig.id), username: String(ig.username ?? '').toLowerCase(), accountType: 'BUSINESS' });
       const igOfPages = (pages: any) => (pages?.data ?? []).find((p: any) => p.instagram_business_account?.id)?.instagram_business_account;
 
-      // 1. Nutzer-Token mit Facebook-Seite, an der das Instagram-Konto hängt (klassischer Weg, Jarvis)
+      // 1. Nutzer-Token mit Facebook-Seite, an der das Instagram-Konto hängt (klassischer Weg, Orbiter)
       const pages = await tryCall('Seiten', 'me/accounts', { fields: 'name,instagram_business_account{id,username}', limit: '100' });
       if (igOfPages(pages)) return found(igOfPages(pages));
       if (pages) diag.push(`Seiten: ${pages.data?.length ?? 0} gefunden, keine mit Instagram-Konto`);

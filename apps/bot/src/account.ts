@@ -1,20 +1,31 @@
 // Anmeldung per Einladung, Zugangssperre und Konto-Befehle (/hilfe, /datenschutz, /loeschen, /unterstuetzen).
-import { readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
-import { Composer, InlineKeyboard, InputFile } from 'grammy';
+import { Composer, InlineKeyboard } from 'grammy';
 import { getPool, withTransaction } from '@echte-balance/db';
 import {
-  touchCustomer, ensureCustomer, redeemInvite, deleteCustomer, createInvite, requestAccess, getAccessRequest, decideAccess, saveMessage,
+  touchCustomer, ensureCustomer, redeemInvite, deleteCustomer, createInvite, requestAccess, getAccessRequest, decideAccess, saveMessage, messageBlocked,
+  recordVisit, recordGuide, activeModules, unlockStates, audit, requestSiteAccess, decideSiteAccess,
 } from '@echte-balance/core/customers';
-import { config } from './config.ts';
+import { config, linkFor, siteInMaintenance } from './config.ts';
+import { createAccessCode, showCode } from '@echte-balance/website/access-codes';
 import { texts } from './texts.ts';
 import { identity, esc, type BotContext } from './context.ts';
 import { setUserCommands } from './commands.ts';
 import { messageDoneKb } from './admin.ts';
+import { confirmLogin, createConfirmedLogin, loginPending, rejectLogin, START_PREFIX } from '@echte-balance/website/auth';
 
 export const account = new Composer<BotContext>();
 
+const LOGIN_EXPIRED = '⏳ Dieser Anmelde-Link ist abgelaufen oder schon benutzt. Tippe im Browser nochmal auf „Mit Telegram anmelden“.';
+
 const isAdmin = (ctx: BotContext) => ctx.from?.id === config.adminId;
+
+/** Seite zum Bot (aus der Chat-Adresse), leer ohne Chat */
+export const siteUrl = (() => {
+  try { return config.chatUrl ? new URL(config.chatUrl).origin : ''; } catch { return ''; }
+})();
+
+/** zuletzt gesetztes Menü je Telegram-ID (Freischaltungen als Text) */
+const menuKey = new Map<number, string>();
 
 // 1. Wer schreibt? Registrierte Kunden werden geladen (und Name/Username aktualisiert).
 account.use(async (ctx, next) => {
@@ -23,6 +34,20 @@ account.use(async (ctx, next) => {
   ctx.customer = isAdmin(ctx)
     ? await ensureCustomer(getPool(), identity(ctx))
     : ((await touchCustomer(getPool(), identity(ctx))) ?? undefined);
+  // Menü passend zu den Freischaltungen halten: wer auf der Webseite oder im Chat freigeschaltet wurde,
+  // bekommt sein Menü beim nächsten Tippen im Bot (eine kleine Abfrage pro Nachricht).
+  if (ctx.customer) {
+    const key = (await activeModules(getPool(), ctx.customer.id).catch(() => null))?.sort().join(',');
+    if (key !== undefined && menuKey.get(ctx.from.id) !== key) {
+      menuKey.set(ctx.from.id, key);
+      await setUserCommands(ctx.api, ctx.customer.id, ctx.from.id).catch(() => {});
+    }
+  }
+  // Für /besucher: wer den Bot benutzt (auch ohne Konto). Fehler hier dürfen den Bot nicht stören.
+  if (!isAdmin(ctx)) {
+    const start = ctx.message?.text?.match(/^\/start(?:@\w+)?\s+(\S+)/)?.[1] ?? null;
+    await recordVisit(getPool(), identity(ctx), start).catch((err) => console.error('Besuch speichern:', (err as Error).message));
+  }
   await next();
 });
 
@@ -31,15 +56,40 @@ account.use(async (ctx, next) => {
 function welcomeKb() {
   const kb = new InlineKeyboard()
     .text('🏋️ Training', 'wl:training').text('🚀 Planer', 'wl:planner').row()
-    .text('📸 Instagram', 'wl:instagram').text('🧠 Statistik', 'wl:stats').row()
-    .text('📘 Anleitung', 'wl:guide').text('📖 Alle Befehle', 'wl:help').row();
+    .text('📸 Instagram', 'wl:instagram').text('🧠 Statistik', 'wl:stats').row();
+  if (siteUrl) kb.url('🌐 Homepage', siteUrl);
+  kb.text('📖 Alle Befehle', 'wl:help').row();
+  if (config.chatUrl) kb.webApp('💬 Chat betreten', config.chatUrl).row();
   if (config.donationUrl) kb.url('💜 Unterstützen', config.donationUrl);
   return kb;
 }
 
 account.command('start', async (ctx) => {
+  // Chat-Anmeldung im Browser: t.me/<bot>?start=chat_<code>. Geht für alle, auch ohne Einladung.
+  const payload = String(ctx.match ?? '').trim();
+  if (payload.startsWith(START_PREFIX)) {
+    // Nicht sofort bestätigen: Wer einen fremden Anmelde-Link zugeschickt bekommt und nur auf Start tippt,
+    // würde sonst den Browser einer anderen Person mit dem eigenen Konto anmelden. Darum erst nachfragen.
+    const token = payload.slice(START_PREFIX.length);
+    if (!(await loginPending(getPool(), token))) return ctx.reply(LOGIN_EXPIRED);
+    const kb = new InlineKeyboard().text('✅ Ja, das bin ich', `lg:ok:${token}`).row().text('❌ Nein, abbrechen', `lg:no:${token}`);
+    return ctx.reply(
+      '🔐 <b>Im Browser anmelden?</b>\n' +
+        'Ein Browser möchte sich mit deinem Telegram-Konto bei echte BΛLΛNCΣ anmelden. Er bekommt Zugriff auf deinen Chat, dein Bot-Konto, Pläne und Instagram-Daten.\n\n' +
+        '⚠️ Tippe nur auf „Ja“, wenn <b>du selbst</b> gerade im Browser auf „Mit Telegram anmelden“ getippt hast. ' +
+        'Hat dir jemand diesen Link geschickt, tippe auf „Nein“.' +
+        (isAdmin(ctx) ? '\n\n🛠 Achtung: Das ist dein Admin-Konto.' : ''),
+      { parse_mode: 'HTML', reply_markup: kb },
+    );
+  }
   const name = esc(ctx.from!.first_name);
-  if (ctx.customer) return ctx.reply(texts.welcome(name), { parse_mode: 'HTML', reply_markup: welcomeKb() });
+  // Vom Wartungsschild: „In Telegram anfragen“ (t.me/<bot>?start=zugang)
+  if (payload === 'zugang') return askSiteAccess(ctx);
+  if (ctx.customer) {
+    return ctx.reply(texts.welcome(name) + '\n\n' + (await featuresLine(ctx.customer.id, isAdmin(ctx))), {
+      parse_mode: 'HTML', reply_markup: welcomeKb(), link_preview_options: { is_disabled: true },
+    });
+  }
 
   const code = ctx.match.trim();
   if (!code) return ctx.reply(texts.noInvite, { parse_mode: 'HTML', reply_markup: requestKb });
@@ -50,14 +100,15 @@ account.command('start', async (ctx) => {
   ctx.customer = result.customer;
   await setUserCommands(ctx.api, result.customer.id, ctx.from!.id).catch(() => {}); // Menü passend zur Einladung
   await ctx.reply(texts.welcome(name), { parse_mode: 'HTML', reply_markup: welcomeKb() });
-  await sendGuide(ctx).catch(() => {}); // Anleitung gleich zum Start mitschicken
   await ctx.api
     .sendMessage(config.adminId, `🆕 Neuer Nutzer: ${esc(name)} ${ctx.from!.username ? '@' + ctx.from!.username : ''}`)
     .catch(() => {});
 });
 
 // 3. Zugang anfragen (für Leute ohne Einladung): Button oder /anfrage Text → Admin entscheidet per Button.
-const requestKb = new InlineKeyboard().text('🙋 Zugang anfragen', 'acc:req').row().text('📘 Anleitung ansehen', 'wl:guide');
+const requestKb = new InlineKeyboard().text('✨ Konto aktivieren', 'acc:act').row();
+if (siteUrl) requestKb.url('🌐 Homepage ansehen', siteUrl);
+if (config.chatUrl) requestKb.row().webApp('💬 Chat betreten', config.chatUrl);
 
 async function handleAccessRequest(ctx: BotContext, message: string | null) {
   const from = ctx.from!;
@@ -84,6 +135,41 @@ async function handleAccessRequest(ctx: BotContext, message: string | null) {
       (message ? '' : '\n\nMagst du kurz sagen, wer du bist oder wie du auf echte BΛLΛNCΣ gekommen bist? Schreib einfach /anfrage und deinen Text.'),
   );
 }
+
+/** Eine Zeile: was hast du, was ist gesperrt oder angefragt (für /start, /hilfe) */
+export async function featuresLine(customerId: number, admin: boolean): Promise<string> {
+  const u = (await unlockStates(getPool(), customerId).catch(() => []))[0];
+  const tracker = admin || u?.on ? '✅' : u?.pendingSince ? '⏳' : '🔒';
+  return `🔓 <b>Deine Funktionen:</b> ✅ Habits, Kalender, Training, Statistik, Export · ${tracker} Instagram-Tracker mit KI` +
+    (tracker === '🔒' ? ' (anfragen: /freischaltung)' : tracker === '⏳' ? ' (angefragt)' : '') +
+    (siteUrl ? `\n🌐 Alles auch auf der Seite: ${siteUrl}/mein-bot` : '');
+}
+
+// Rückfrage zur Browser-Anmeldung (aus /start chat_<code>): erst hier wird der Code bestätigt
+account.callbackQuery(/^lg:(ok|no):([A-Za-z0-9_-]{32})$/, async (ctx) => {
+  const [, choice, token] = ctx.match;
+  await ctx.answerCallbackQuery();
+  if (choice === 'no') {
+    await rejectLogin(getPool(), token!);
+    return ctx.editMessageText('❌ Abgebrochen. Der Browser wurde nicht angemeldet.').catch(() => ctx.reply('❌ Abgebrochen.'));
+  }
+  const ok = await confirmLogin(getPool(), token!, { id: ctx.from.id, username: ctx.from.username });
+  const text = ok ? '✅ <b>Du bist im Browser angemeldet.</b>\nGeh zurück in deinen Browser, es geht dort von selbst weiter.' : LOGIN_EXPIRED;
+  await ctx.editMessageText(text, { parse_mode: 'HTML' }).catch(() => ctx.reply(text, { parse_mode: 'HTML' }));
+});
+
+// Konto ohne Einladung: Telegram ist der Spam-Schutz, der Admin bekommt nur Bescheid.
+account.callbackQuery('acc:act', async (ctx) => {
+  await ctx.answerCallbackQuery();
+  if (ctx.customer) return ctx.reply('Du hast schon ein Konto. 🙂 /hilfe');
+  ctx.customer = await ensureCustomer(getPool(), identity(ctx));
+  await audit(getPool(), ctx.customer.id, 'customer', 'activated_bot', {});
+  await setUserCommands(ctx.api, ctx.customer.id, ctx.from.id).catch(() => {});
+  const name = esc(ctx.from.first_name);
+  await ctx.reply(texts.welcome(name) + '\n\n' + (await featuresLine(ctx.customer.id, isAdmin(ctx))), { parse_mode: 'HTML', reply_markup: welcomeKb(), link_preview_options: { is_disabled: true } });
+  await sendGuide(ctx).catch(() => {});
+  await ctx.api.sendMessage(config.adminId, `🆕 Neuer Nutzer (selbst aktiviert): ${name} ${ctx.from.username ? '@' + ctx.from.username : ''}`).catch(() => {});
+});
 
 account.callbackQuery('acc:req', async (ctx) => {
   await ctx.answerCallbackQuery();
@@ -112,6 +198,8 @@ account.callbackQuery(/^acc:(ok|no):(\d{1,15})$/, async (ctx) => {
     await ctx.api.sendMessage(tgId, 'Danke für dein Interesse an echte BΛLΛNCΣ! Gerade kann ich dich leider nicht freischalten. 💜').catch(() => {});
     return;
   }
+  // Wartungsschild an: dazu ein persönlicher Zugangscode für die Webseite
+  const site = await sendSiteCode(ctx, tgId, name);
   const invite = await createInvite(getPool(), { note: `Anfrage: ${name}`, expiresInDays: 14 });
   const link = `https://t.me/${ctx.me.username}?start=${invite.code}`;
   const sent = await ctx.api
@@ -121,32 +209,124 @@ account.callbackQuery(/^acc:(ok|no):(\d{1,15})$/, async (ctx) => {
     })
     .then(() => true)
     .catch(() => false);
-  if (!sent) await ctx.reply(`⚠️ Konnte ${esc(name)} nicht erreichen. Schick den Link selbst: ${link}`, { parse_mode: 'HTML' });
+  if (!sent) await ctx.reply(`⚠️ Konnte ${esc(name)} nicht erreichen. Schick den Link selbst: ${link}` + (site ? `\nWebseite: ${site}` : ''), { parse_mode: 'HTML' });
 });
 account.callbackQuery('acc:done', (ctx) => ctx.answerCallbackQuery());
 
-// /anleitung - bebilderte Anleitung: als Link (GUIDE_URL) oder als HTML-Datei zum Öffnen im Browser.
-// Steht vor der Zugangssperre, damit auch Leute ohne Einladung sie lesen können.
-const guideFile = fileURLToPath(new URL('../../../docs/anleitung.html', import.meta.url));
-async function sendGuide(ctx: BotContext) {
-  const intro = '📖 <b>Anleitung</b>\nWas Habits, Training, Plan, Gewicht, Entfolgen und der Instagram-Tracker dir bringen, mit Beispielen.';
-  if (config.guideUrl) {
-    return ctx.reply(intro, { parse_mode: 'HTML', reply_markup: new InlineKeyboard().url('📖 Anleitung öffnen', config.guideUrl) });
+// ---------- Zugang zur Webseite während der Wartung (docs/ALLES_AUF_ANFRAGE_ENTWURF.md) ----------
+
+/**
+ * Reingelassen: Nachricht mit Knopf, der gleich anmeldet (docs/REINKOMMEN_ENTWURF.md). Wer die Seite noch offen hat,
+ * kommt dort von selbst rein (die Warte-Seite fragt nach). Der Code ist nur noch für einen anderen Browser.
+ * Gibt den Link zurück (null = keine Baustelle).
+ */
+async function sendSiteCode(ctx: BotContext, tgId: number, name: string): Promise<string | null> {
+  const origin = await siteInMaintenance();
+  if (!origin) return null;
+  const code = showCode(await createAccessCode(getPool(), `Telegram: ${name}`.slice(0, 100)));
+  const link = `${origin}/?zugang=${code}`;
+  // Der Knopf meldet beim ersten Öffnen (24 Stunden) gleich mit Telegram an (docs/CODE_ANGEMELDET_ENTWURF.md)
+  const login = await createConfirmedLogin(getPool(), { id: tgId }).catch(() => null);
+  const button = login ? `${link}&anmelden=${login}` : link;
+  await ctx.api
+    .sendMessage(tgId, `🎟 <b>Du bist reingelassen!</b>
+Hast du die Webseite noch offen, geht sie in ein paar Sekunden von selbst auf.
+Sonst tipp auf „Jetzt reinkommen“, dann bist du gleich drin und angemeldet.
+
+<i>Für einen anderen Browser: Code <code>${code}</code> (30 Tage gültig)</i>`, {
+      parse_mode: 'HTML',
+      reply_markup: new InlineKeyboard().url('🌐 Jetzt reinkommen', button),
+    })
+    .catch(() => {});
+  return link;
+}
+
+/** Vom Wartungsschild gekommen: ohne Konto die normale Zugangsanfrage, mit Konto eine Anfrage nur für die Webseite */
+async function askSiteAccess(ctx: BotContext) {
+  if (!(await siteInMaintenance())) {
+    return ctx.reply('🌐 Die Webseite ist offen, du brauchst keinen Code.' + (ctx.customer ? '' : ' Für den Bot: /anfrage'));
   }
-  const page = await readFile(guideFile, 'utf8').catch(() => null);
-  if (!page) return ctx.reply(texts.help(isAdmin(ctx)), { parse_mode: 'HTML' });
-  const html =
-    '<!doctype html><html lang="de"><head><meta charset="utf-8">' +
-    '<meta name="viewport" content="width=device-width, initial-scale=1"><title>Jarvis Anleitung</title><style>html,body{margin:0}</style></head><body>' + page + '</body></html>';
-  await ctx.replyWithDocument(new InputFile(Buffer.from(html, 'utf8'), 'Jarvis-Anleitung.html'), {
-    caption: intro + '\n\n<i>Datei antippen und im Browser öffnen.</i>',
+  if (!ctx.customer) {
+    await ctx.reply('👋 Schön, dass du da bist! Ich gebe deine Anfrage weiter. Sobald du freigeschaltet bist, bekommst du hier deinen Zugang für Bot und Webseite.');
+    return handleAccessRequest(ctx, null);
+  }
+  const from = ctx.from!;
+  const who = `${esc([from.first_name, from.last_name].filter(Boolean).join(' '))}${from.username ? ` @${esc(from.username)}` : ''}`;
+  // Gespeichert, damit die Anfrage auch im Admin-Menü steht (docs/REINKOMMEN_ENTWURF.md)
+  const state = await requestSiteAccess(getPool(), identity(ctx));
+  if (state === 'approved') {
+    await sendSiteCode(ctx, from.id, who);
+    return;
+  }
+  if (state === 'open') return ctx.reply('⏳ Deine Anfrage für die Webseite liegt schon vor. Du bekommst hier Bescheid, sobald sie freigegeben ist.');
+  await ctx.api.sendMessage(config.adminId, `🌐 <b>Webseiten-Zugang angefragt</b> von ${who} (hat schon ein Bot-Konto)`, {
     parse_mode: 'HTML',
-  });
+    reply_markup: new InlineKeyboard().text('🎟 Code schicken', `web:ok:${from.id}`).text('❌ Nein', `web:no:${from.id}`),
+  }).catch(() => {});
+  await ctx.reply('🙋 Deine Anfrage für die Webseite ist angekommen. Sobald sie freigegeben ist, bekommst du hier Bescheid. Hast du die Webseite offen, geht sie dann von selbst auf.');
+}
+
+account.callbackQuery(/^web:(ok|no):(\d{1,15})$/, async (ctx) => {
+  if (!isAdmin(ctx)) return ctx.answerCallbackQuery();
+  const tgId = Number(ctx.match[2]);
+  const label = ctx.callbackQuery.message?.text?.match(/von (.+?) \(/)?.[1] ?? String(tgId);
+  // gespeichert (auch für alte Nachrichten ohne gespeicherte Anfrage); schon im Admin-Menü entschieden = nichts mehr tun
+  if (!(await decideSiteAccess(getPool(), tgId, ctx.match[1] === 'ok'))) {
+    await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [[{ text: `${label}: schon entschieden`, callback_data: 'acc:done' }]] } }).catch(() => {});
+    return ctx.answerCallbackQuery({ text: 'Schon entschieden.', show_alert: true });
+  }
+  if (ctx.match[1] === 'no') {
+    await ctx.answerCallbackQuery({ text: '❌ Abgelehnt' });
+    await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [[{ text: `❌ ${label} abgelehnt`, callback_data: 'acc:done' }]] } }).catch(() => {});
+    await ctx.api.sendMessage(tgId, 'Danke für dein Interesse! Die Webseite ist gerade noch zu. Du bekommst Bescheid, sobald sie offen ist. 💜').catch(() => {});
+    return;
+  }
+  const link = await sendSiteCode(ctx, tgId, label);
+  await ctx.answerCallbackQuery({ text: link ? '🎟 Code geschickt' : 'Die Wartung ist aus, kein Code nötig.' });
+  await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [[{ text: link ? `🎟 ${label}: Code geschickt` : 'Wartung aus', callback_data: 'acc:done' }]] } }).catch(() => {});
+});
+
+// Registriert während der Wartung: Admin lässt das Mitglied auf die Webseite (docs/REGISTRIEREN_IN_WARTUNG_ENTWURF.md).
+// Der Chat-Server lädt die Liste jede Minute neu.
+account.callbackQuery(/^site:ok:(\d{1,12})$/, async (ctx) => {
+  if (!isAdmin(ctx)) return ctx.answerCallbackQuery();
+  const { rows } = await getPool().query(
+    'UPDATE chat.members SET site_access = true WHERE id = $1 RETURNING nick, telegram_user_id', [Number(ctx.match[1])]);
+  const m = rows[0];
+  await ctx.answerCallbackQuery({ text: m ? `🎟 ${m.nick} ist drin (in spätestens einer Minute)` : 'Dieses Mitglied gibt es nicht mehr.' });
+  await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [[{ text: m ? `🎟 ${m.nick} reingelassen` : 'gelöscht', callback_data: 'acc:done' }]] } }).catch(() => {});
+  const site = await siteInMaintenance();
+  if (m?.telegram_user_id && site) {
+    const login = await createConfirmedLogin(getPool(), { id: Number(m.telegram_user_id) }).catch(() => null);
+    await ctx.api.sendMessage(Number(m.telegram_user_id), '🎟 Du bist reingelassen! Hast du die Webseite noch offen, geht sie in ein paar Sekunden von selbst auf. Sonst tipp auf „Jetzt reinkommen“, dann bist du gleich angemeldet.',
+      { reply_markup: new InlineKeyboard().url('🌐 Jetzt reinkommen', login ? `${site}/?anmelden=${login}` : `${site}/login`) }).catch(() => {});
+  }
+});
+
+// /anleitung - zeigt auf die Homepage: dort steht mit Bildern, was der Orbiter kann (vorher eine HTML-Datei als Anhang).
+// Steht vor der Zugangssperre, damit auch Leute ohne Einladung sie sehen. /besucher zählt weiter mit (📘).
+async function sendGuide(ctx: BotContext) {
+  if (!isAdmin(ctx)) await recordGuide(getPool(), identity(ctx)).catch(() => {});
+  if (!siteUrl) return ctx.reply(texts.help(isAdmin(ctx)), { parse_mode: 'HTML' });
+  return ctx.reply(
+    `🌐 <b>Alles über den Orbiter, mit Bildern</b>\nAuf ${esc(new URL(siteUrl).host)} siehst du, was dir Habits, Training mit Fortschritt und der Instagram-Tracker bringen. ` +
+      'Ein Konto für Orbiter, Chat und Webseite.',
+    { parse_mode: 'HTML', link_preview_options: { is_disabled: true }, reply_markup: new InlineKeyboard().url(`🌐 ${new URL(siteUrl).host} öffnen`, siteUrl).row().text('📖 Alle Befehle', 'wl:help') },
+  );
 }
 account.command(['anleitung', 'guide'], sendGuide);
 account.callbackQuery('wl:guide', async (ctx) => {
   await ctx.answerCallbackQuery();
   await sendGuide(ctx);
+});
+
+// /chat - öffnet den Chat (Mini App). Steht vor der Zugangssperre: Der Chat ist für alle mit Telegram.
+account.command('chat', (ctx) => {
+  if (!config.chatUrl) return ctx.reply('Der Chat ist noch nicht freigeschaltet. Bald! 💬');
+  return ctx.reply('💬 <b>echte BΛLΛNCΣ Chat</b>\nFür alle offen, auch ohne Einladung. Tippe auf den Button:', {
+    parse_mode: 'HTML',
+    reply_markup: new InlineKeyboard().webApp('💬 Chat betreten', linkFor(config.chatUrl, ctx.from?.id)),
+  });
 });
 
 // 4. Ab hier nur noch registrierte Nutzer.
@@ -158,7 +338,10 @@ account.use(async (ctx, next) => {
   await next();
 });
 
-account.command(['hilfe', 'help'], (ctx) => ctx.reply(texts.help(isAdmin(ctx)), { parse_mode: 'HTML' }));
+account.command(['hilfe', 'help'], async (ctx) =>
+  ctx.reply((ctx.customer ? (await featuresLine(ctx.customer.id, isAdmin(ctx))) + '\n\n' : '') + texts.help(isAdmin(ctx)), {
+    parse_mode: 'HTML', link_preview_options: { is_disabled: true },
+  }));
 
 account.callbackQuery(/^wl:(training|planner|instagram|stats|help)$/, async (ctx) => {
   await ctx.answerCallbackQuery();
@@ -166,16 +349,17 @@ account.callbackQuery(/^wl:(training|planner|instagram|stats|help)$/, async (ctx
   await ctx.reply(key === 'help' ? texts.help(isAdmin(ctx)) : texts.quickstart[key], { parse_mode: 'HTML' });
 });
 
-// /anfrage Text - Nachricht an den Betreiber (z. B. Trainingsplan anfragen), höchstens 5 pro Tag
-const requestsToday = new Map<number, { day: string; n: number }>();
+// /anfrage Text - Nachricht an den Betreiber (z. B. Trainingsplan anfragen), höchstens 3 in 24 Stunden (wie auf der Seite)
 account.command('anfrage', async (ctx) => {
   const text = String(ctx.match ?? '').trim();
   if (!text) return ctx.reply(texts.requestHelp, { parse_mode: 'HTML' });
-  const day = new Date().toISOString().slice(0, 10);
-  const c = requestsToday.get(ctx.from!.id);
-  const n = c?.day === day ? c.n : 0;
-  if (n >= 5) return ctx.reply('Du hast heute schon 5 Anfragen geschickt. Morgen wieder. 🙂');
-  requestsToday.set(ctx.from!.id, { day, n: n + 1 });
+  await sendRequest(ctx, text);
+});
+
+/** Anfrage an den Betreiber schicken und speichern (für /anfrage und den Plan-Button in /freischaltung). */
+export async function sendRequest(ctx: BotContext, text: string) {
+  const blocked = await messageBlocked(getPool(), ctx.customer!.id);
+  if (blocked) return ctx.reply(blocked);
   const from = ctx.from!;
   const who = `${esc([from.first_name, from.last_name].filter(Boolean).join(' '))}${from.username ? ` @${esc(from.username)}` : ''} (#${ctx.customer!.id})`;
   const ref = from.username ? '@' + from.username : '#' + ctx.customer!.id;
@@ -190,7 +374,7 @@ account.command('anfrage', async (ctx) => {
     { parse_mode: 'HTML', link_preview_options: { is_disabled: true }, reply_markup: messageDoneKb(id) },
   );
   await ctx.reply('📩 Danke! Deine Anfrage ist angekommen. Du hörst bald von mir. 💜');
-});
+}
 
 account.command('datenschutz',(ctx) => ctx.reply(texts.privacy, { parse_mode: 'HTML' }));
 

@@ -23,12 +23,12 @@ test('Satz-Vorgaben in allen Schreibweisen', () => {
 
 test('Vorlage wird vollständig verstanden', () => {
   const p = parsePlanText(PLAN_TEMPLATE);
-  assert.equal(p.name, 'Push Pull Beine');
+  assert.equal(p.name, '3er-Split');
   assert.deepEqual([p.trainDays, p.restDays], [3, 1]);
-  assert.deepEqual(p.days.map((d) => [d.name, d.exercises.length]), [['Push', 4], ['Pull', 4], ['Beine', 4]]);
+  assert.deepEqual(p.days.map((d) => [d.name, d.exercises.length]), [['Beine/Rücken/Bauch', 5], ['Oberkörper/Schultern/oberer Rücken', 4], ['Bizeps/Trizeps/Bauch', 4]]);
   assert.deepEqual(p.warnings, []);
-  const dips = p.days[0]!.exercises[2]!;
-  assert.deepEqual([dips.name, dips.bodyweight, dips.targets.length], ['Dips', true, 3]);
+  const kg = p.days[0]!.exercises[3]!;
+  assert.deepEqual([kg.name, kg.bodyweight, kg.targets.length], ['Beinheben', true, 4]);
   assert.deepEqual(p.days[1]!.exercises[3], { name: 'Face Pulls', bodyweight: false, targets: [] });
 });
 
@@ -58,6 +58,17 @@ test('Export und erneuter Import ergeben denselben Plan', () => {
   const again = parsePlanText(formatPlanText(p));
   assert.deepEqual(again.days, p.days);
   assert.deepEqual([again.name, again.trainDays, again.restDays], [p.name, p.trainDays, p.restDays]);
-  assert.equal(formatTargets(p.days[0]!.exercises[1]!.targets), '3x10 @ 24kg');
-  assert.equal(formatTargets(p.days[0]!.exercises[0]!.targets), '60kg x 10, 70kg x 8, 80kg x 6');
+  assert.equal(formatTargets(p.days[0]!.exercises[1]!.targets), '10x10 @ 150kg');
+  assert.equal(formatTargets(p.days[0]!.exercises[0]!.targets), '100kg x 10, 120kg x 8, 140kg x 6');
+});
+
+test('Power-Satz: + verbindet mit der Übung davor, hin und zurück gleich', () => {
+  const p = parsePlanText('Tag 1: Push\nBankdrücken: 3x10 @ 60kg\n+ Rudern: 3x10 @ 50kg\n+ Dips (KG): 3x12\nSeitheben: 3x15\n+   \n');
+  const ex = p.days[0]!.exercises;
+  assert.deepEqual(ex.map((e) => [e.name, !!e.linkNext]), [['Bankdrücken', true], ['Rudern', true], ['Dips', false], ['Seitheben', false]]);
+  const txt = formatPlanText(p);
+  assert.match(txt, /\n\+ Rudern: 3x10 @ 50kg\n\+ Dips \(KG\): 3x12\nSeitheben/);
+  assert.deepEqual(parsePlanText(txt).days, p.days);
+  // + in der ersten Zeile eines Tages hat keine Übung davor
+  assert.equal(parsePlanText('Tag 1\n+ Bankdrücken').days[0]!.exercises[0]!.linkNext, undefined);
 });

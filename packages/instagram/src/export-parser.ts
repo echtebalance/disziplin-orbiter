@@ -14,6 +14,9 @@ export interface ExportEntry {
 export class ExportError extends Error {}
 
 const MAX_JSON_BYTES = 30 * 1024 * 1024; // Schutz vor übergroßen bzw. präparierten Dateien
+/** Gegen ZIP-Bomben: alle passenden Dateien zusammen höchstens so groß (entpackt) und höchstens so viele */
+export const MAX_ZIP_TOTAL_BYTES = 60 * 1024 * 1024;
+export const MAX_ZIP_FILES = 20;
 
 export function kindOfFile(filename: string): ListKind | null {
   const base = filename.split(/[\\/]/).pop() ?? '';
@@ -62,16 +65,31 @@ export interface ExportFile {
 export function extractFromZip(zip: Uint8Array): { files: ExportFile[]; hasHtml: boolean } {
   let hasHtml = false;
   let entries: Record<string, Uint8Array>;
+  // fflate entpackt jede Datei gleich nach dem Filter in einen Puffer genau der angegebenen Größe (originalSize),
+  // mehr wird nie geschrieben. Darum reicht es, die angegebenen Größen zusammenzuzählen.
+  let total = 0;
+  let count = 0;
+  let tooBig = false;
   try {
     entries = unzipSync(zip, {
       filter: (f) => {
         const base = f.name.split('/').pop() ?? '';
         if (/^(following|followers_\d+)\.html$/.test(base)) hasHtml = true;
-        return kindOfFile(f.name) !== null && f.originalSize <= MAX_JSON_BYTES;
+        if (kindOfFile(f.name) === null) return false;
+        if (tooBig || f.originalSize > MAX_JSON_BYTES || count + 1 > MAX_ZIP_FILES || total + f.originalSize > MAX_ZIP_TOTAL_BYTES) {
+          tooBig = true;
+          return false;
+        }
+        count++;
+        total += f.originalSize;
+        return true;
       },
     });
   } catch {
     throw new ExportError('Die ZIP-Datei lässt sich nicht öffnen. Ist sie vollständig heruntergeladen?');
+  }
+  if (tooBig) {
+    throw new ExportError('Die ZIP-Datei ist zu groß oder enthält zu viele Listen. Wähle beim Export nur „Follower und gefolgte Personen“ aus.');
   }
   const files = Object.entries(entries).map(([name, bytes]) => ({
     name,
@@ -79,6 +97,43 @@ export function extractFromZip(zip: Uint8Array): { files: ExportFile[]; hasHtml:
     text: new TextDecoder().decode(bytes),
   }));
   return { files, hasHtml };
+}
+
+/**
+ * Datum der Export-Dateien in der ZIP (neuester Eintrag following.json / followers_N.json),
+ * aus dem Inhaltsverzeichnis am Ende der ZIP. null, wenn nicht lesbar.
+ */
+export function zipDate(zip: Uint8Array): Date | null {
+  const v = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  let eocd = -1;
+  for (let i = zip.length - 22; i >= Math.max(0, zip.length - 22 - 65535); i--) {
+    if (v.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) return null;
+  const count = v.getUint16(eocd + 10, true);
+  let p = v.getUint32(eocd + 16, true);
+  let best: Date | null = null;
+  for (let n = 0; n < count && p + 46 <= zip.length; n++) {
+    if (v.getUint32(p, true) !== 0x02014b50) break;
+    const time = v.getUint16(p + 12, true);
+    const date = v.getUint16(p + 14, true);
+    const nameLen = v.getUint16(p + 28, true);
+    const name = new TextDecoder().decode(zip.subarray(p + 46, p + 46 + nameLen));
+    if (kindOfFile(name) && date) {
+      const d = new Date(Date.UTC((date >> 9) + 1980, ((date >> 5) & 15) - 1, date & 31, time >> 11, (time >> 5) & 63, (time & 31) * 2));
+      if (!best || d > best) best = d;
+    }
+    p += 46 + nameLen + v.getUint16(p + 30, true) + v.getUint16(p + 32, true);
+  }
+  return best;
+}
+
+/** Datum im Dateinamen, z. B. instagram-name-2025-11-28-abc.zip */
+export function dateFromName(name: string): Date | null {
+  const m = /(20\d\d)-(\d\d)-(\d\d)/.exec(name);
+  if (!m) return null;
+  const d = new Date(Date.UTC(+m[1]!, +m[2]! - 1, +m[3]!));
+  return Number.isNaN(d.getTime()) || d.getUTCDate() !== +m[3]! ? null : d;
 }
 
 /** Fasst mehrere Dateien zu einer Follower- und einer Following-Liste zusammen (ohne Doppelte). */

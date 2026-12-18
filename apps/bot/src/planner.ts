@@ -1,23 +1,25 @@
 // Planer im Kunden-Bot: Tagesliste, Zeiten eintragen, Aufgaben, Statistik, Termine, Urlaub, freie Tage.
 // Portiert aus jarvis-satellite/planner.js, jetzt pro Nutzer und mit einstellbaren Erinnerungen.
 import { Composer, InlineKeyboard } from 'grammy';
+import { PLANNER_NOTIFY_DEFAULTS, type PlannerNotifyKind } from '@echte-balance/core/notify-defaults';
 import { getPool } from '@echte-balance/db';
 import { getNotification, setNotification, type NotificationSetting } from '@echte-balance/core/notifications';
 import {
   addDays, dayLabel, dayNum, dd, fmtDur, fmtRange, freeLabel, hhmm, InputError, norm, nowIn,
-  parseDays, parseFreeDays, parseMinutes, parseTermin, parseTime, toMin, weekLabel, weekStart,
+  parseDays, parseFreeDays, parseHours, parseMinutes, parseTermin, parseTime, toMin, weekLabel, weekStart,
   DAY_NAMES, type LocalNow,
 } from '@echte-balance/planner/time';
 import {
   addEvent, createHabit, deleteEvent, deleteHabit, deleteLogs, deleteWeekFree, ensurePlanner, eventsFrom,
   findHabit, getHabit, getWeekFree, listHabits, logsBetween, onVacation, pausedDays, record, saveWeekFree,
-  updateHabit, updateSettings, workPaused, VACATION_OPEN, type Category, type Habit, type PlannerSettings,
+  updateHabit, updateSettings, workPaused, runsOnFree, VACATION_OPEN, goalOf, timeButtons, type Category, type Habit, type PlannerSettings,
 } from '@echte-balance/planner/store';
 import {
   applies, computeStats, currentPeriod, previousPeriod, type HabitStat, type StatsResult,
 } from '@echte-balance/planner/stats';
 import { cardioByDay, cardioSummary, exerciseProgress, type CardioSummary } from '@echte-balance/training/store';
 import { esc, type BotContext } from './context.ts';
+import { appUrl, linkFor } from './config.ts';
 import { findTemplate, HABIT_CATALOG } from '@echte-balance/planner/habit-catalog';
 import { cycleLine, trainingCalendar } from './training.ts';
 
@@ -29,11 +31,8 @@ const html = { parse_mode: 'HTML' as const, link_preview_options: { is_disabled:
 
 // ---------- Erinnerungs-Einstellungen (Standardwerte) ----------
 
-export const NOTIFY_DEFAULTS: Record<'event_reminder' | 'weekly_report' | 'monthly_report', NotificationSetting> = {
-  event_reminder: { enabled: true, localTime: '21:00', options: { minutes_before: 15 } },
-  weekly_report: { enabled: true, localTime: '20:00', options: {} }, // samstags
-  monthly_report: { enabled: true, localTime: '08:00', options: {} }, // am 1. für den Vormonat
-};
+// (liegen in @echte-balance/core, damit die Webseite dieselben Werte nutzt)
+export const NOTIFY_DEFAULTS: Record<PlannerNotifyKind, NotificationSetting> = PLANNER_NOTIFY_DEFAULTS;
 
 // ---------- Kontext ----------
 
@@ -59,7 +58,7 @@ const CATEGORY_ALIAS: Record<string, Category> = {
 async function todayHabits(cid: number, s: PlannerSettings, day: string): Promise<Habit[]> {
   const paused = await workPaused(getPool(), cid, s, day);
   const trainingDay = await trainingCalendar(cid);
-  return (await listHabits(getPool(), cid, true)).filter((h) => applies(h, day, trainingDay) && !(h.category === 'work' && paused));
+  return (await listHabits(getPool(), cid, true)).filter((h) => applies(h, day, trainingDay) && !(!runsOnFree(h) && paused));
 }
 
 export async function progress(cid: number, s: PlannerSettings, now: LocalNow): Promise<string> {
@@ -90,7 +89,7 @@ async function renderToday({ cid, now, s }: P) {
     );
     kb.text(`${l ? '✏️' : '✅'} ${h.label}`.slice(0, 40), `pl:o:${h.id}:l`).row();
   }
-  const badge = onVacation(s, now.day) ? ' 🏖 Urlaub' : free ? ' 😌 frei (keine Arbeit)' : '';
+  const badge = onVacation(s, now.day) ? ' 🏖 Urlaub' : free ? ' 😌 frei' : '';
   return {
     text:
       `📋 <b>Heute ${dd(now.day)}</b>${badge} · ${done}/${total} erledigt\n\n${lines.join('\n')}\n\n` +
@@ -102,8 +101,7 @@ async function renderToday({ cid, now, s }: P) {
 
 /** Zeit-Buttons: eigene (/habit knöpfe) oder Mindest-, Mittel-, Maximalzeit. c = 'l' (Liste) oder 'r' (Erinnerung) */
 export function optionsKb(h: Habit, c: 'l' | 'r') {
-  const mid = Math.round((h.min_min + h.max_min) / 2 / 5) * 5;
-  const values = h.buttons?.length ? h.buttons : [...new Set([h.min_min, mid, h.max_min])];
+  const values = timeButtons(h);
   const kb = new InlineKeyboard();
   values.forEach((v, i) => {
     kb.text(fmtDur(v), `pl:m:${h.id}:${v}:${c}`);
@@ -186,7 +184,7 @@ export function formatStats(title: string, r: StatsResult, cardio?: CardioSummar
 /** Statistik mit Trainingsfortschritt, Ausdauer und freien Tagen (für Wochensoll) */
 export async function statsFor(cid: number, title: string, from: string, to: string, today: string) {
   const s = await ensurePlanner(getPool(), cid);
-  const paused = await pausedDays(getPool(), cid, s, weekStart(from), addDays(weekStart(to), 6));
+  const paused = await pausedDays(getPool(), cid, s, weekStart(from), addDays(weekStart(to), 6), today);
   const r = await computeStats(getPool(), cid, from, to, today, {
     trainingDay: await trainingCalendar(cid),
     pausedDay: (d) => paused.has(d),
@@ -196,13 +194,30 @@ export async function statsFor(cid: number, title: string, from: string, to: str
   return formatStats(title, r, await cardioSummary(getPool(), cid, from, to), (await cycleLine(cid, today)) ?? undefined);
 }
 
+/** Arbeit: eine bloße Zahl sind Stunden (7,5 = 7 Std 30 Min), sonst Minuten */
+const durOf = (h: Pick<Habit, 'category'>, x: unknown) => (h.category === 'work' ? parseHours(x) : parseMinutes(x));
+
 // ---------- Freie Tage ----------
 
 export async function freeKb(cid: number, s: PlannerSettings, ws: string) {
   const cur = (await getWeekFree(getPool(), cid, ws)) ?? s.free_days;
   const kb = new InlineKeyboard();
   [1, 2, 3, 4, 5, 6, 0].forEach((d) => kb.text(`${DAY_NAMES[d]}${cur.includes(d) ? ' ✅' : ''}`, `pl:f:${ws}:${d}`));
+  kb.row();
+  // Welche Habits laufen an freien Tagen und im Urlaub? Antippen schaltet um.
+  (await listHabits(getPool(), cid, true)).forEach((h, i) => {
+    kb.text(`${runsOnFree(h) ? '▶' : '⏸'} ${h.label}`.slice(0, 30), `pl:fh:${ws}:${h.id}`);
+    if (i % 2 === 1) kb.row();
+  });
   return kb.row().text('✔️ Fertig', `pl:fd:${ws}`);
+}
+
+/** „An freien Tagen und im Urlaub: ▶ Training, Lesen · ⏸ Arbeit“ */
+export async function freeHabitsLine(cid: number) {
+  const hs = await listHabits(getPool(), cid, true);
+  const on = hs.filter(runsOnFree).map((h) => h.label);
+  const off = hs.filter((h) => !runsOnFree(h)).map((h) => h.label);
+  return `An freien Tagen und im Urlaub: ${on.length ? '▶ ' + on.join(', ') : ''}${on.length && off.length ? ' · ' : ''}${off.length ? '⏸ ' + off.join(', ') : ''}`;
 }
 
 const vacText = (s: PlannerSettings, day: string) =>
@@ -252,13 +267,13 @@ planner.command('log', async (ctx) => {
   const P = await p(ctx);
   const a = args(ctx);
   const h = await findHabit(getPool(), P.cid, a[0]);
-  if (!h || !a[1]) return ctx.reply('Nutzung: /log name Zeit (z. B. /log hustle 1:30, /log arbeit 7:30, /log lesen nein)');
+  if (!h || !a[1]) return ctx.reply('Nutzung: /log name Zeit (z. B. /log hustle 1:30, /log arbeit 7,5 (Stunden), /log lesen nein)');
   if (['nein', 'n', 'nix', '0'].includes(a[1].toLowerCase())) {
     await record(getPool(), h.id, P.now.day, 'skipped', 0);
     return ctx.reply(`❌ ${h.label}: als nicht geschafft eingetragen · Heute ${await progress(P.cid, P.s, P.now)}`);
   }
-  const m = parseMinutes(a[1]);
-  if (!m || m > 1440) return ctx.reply('Zeit nicht erkannt. Beispiele: 45, 1:30, 1,5h, 90min');
+  const m = durOf(h, a[1]);
+  if (!m || m > 1440) return ctx.reply(h.category === 'work' ? 'Zeit nicht erkannt. Arbeit in Stunden: 8, 7,5, 7:30' : 'Zeit nicht erkannt. Beispiele: 45, 1:30, 1,5h, 90min');
   const prev = (await logsBetween(getPool(), P.cid, P.now.day, P.now.day)).find((l) => l.habit_id === h.id);
   const base = prev?.status === 'done' ? prev.minutes : 0;
   const total = Math.min(base + m, 1440);
@@ -369,14 +384,16 @@ planner.command('habit', async (ctx) => {
       '🗂 <b>Aufgaben</b>\n\n' +
         hs.map((h) =>
           `${h.active ? '•' : '💤'} <code>${esc(h.key)}</code> - ${esc(h.label)} (${fmtRange(h.min_min, h.max_min)}) · ${CATEGORY_LABEL[h.category]}` +
-          (h.weekly_goal_min ? ` · Soll ${fmtDur(h.weekly_goal_min)}/Woche` : '') +
+          (h.weekly_goal_min ? ` · Soll ${fmtDur(h.weekly_goal_min)}/Woche` : h.goal_min ? ` · Ziel ${fmtDur(h.goal_min)}` : '') +
           (h.counts ? '' : ' · nur Zeiterfassung'),
         ).join('\n') +
         '\n\n✨ Fertige Vorlagen mit einem Tipp: /habit vorlagen\n' +
-        '/habit neu yoga 10 30 Yoga am Abend\n/habit dauer name 1h 3h (Mindestzeit = 100 %)\n' +
+        '/habit neu yoga 10 30 Yoga am Abend\n/habit dauer name 1h 3h (Mindest- und Höchstzeit, die Zeit-Knöpfe)\n' +
+        '/habit ziel arbeit 6h (100 % am Tag, ohne Ziel = Mindestzeit) · /habit ziel arbeit aus\n' +
         '/habit woche arbeit 38,5 (Wochensoll in Stunden) · /habit woche arbeit aus\n' +
         '/habit knöpfe arbeit 4h 6h 8h 10h (eigene Zeit-Buttons) · /habit knöpfe arbeit standard\n' +
         '/habit art name arbeit|hustle|habit\n' +
+        '/habit frei lesen an|aus (läuft an freien Tagen und im Urlaub, Übersicht: /frei)\n' +
         '/habit aus name · /habit an name\n/habit löschen name (oder 🗑 antippen)',
       { ...html, reply_markup: kb },
     );
@@ -397,17 +414,33 @@ planner.command('habit', async (ctx) => {
   const h = await findHabit(getPool(), P.cid, a[1]);
   if (!h) return ctx.reply('Aufgabe nicht gefunden. Liste: /habit');
   if (sub === 'dauer') {
-    const min = parseMinutes(a[2]);
-    const max = parseMinutes(a[3] ?? a[2]);
-    if (min == null || max == null || max < min || max > 1440) return ctx.reply('Nutzung: /habit dauer hustle 1h 3h');
+    const min = durOf(h, a[2]);
+    const max = durOf(h, a[3] ?? a[2]);
+    if (min == null || max == null || max < min || max > 1440) return ctx.reply('Nutzung: /habit dauer hustle 1h 3h · /habit dauer arbeit 6 9 (Stunden)');
     await updateHabit(getPool(), P.cid, h.id, { min_min: min, max_min: max });
     return ctx.reply(`✅ ${h.label}: ${fmtRange(min, max)}`);
+  }
+  // Ziel = 100 % am Tag (docs/HABIT_ZIEL_ENTWURF.md): 4 von 6 Std = 67 %, 8 von 6 Std = 133 %
+  if (sub === 'ziel') {
+    const arg = (a[2] ?? '').toLowerCase();
+    if (arg === 'aus') {
+      await updateHabit(getPool(), P.cid, h.id, { goal_min: null });
+      return ctx.reply(`✅ ${h.label}: kein eigenes Ziel mehr, 100 % = Mindestzeit (${fmtDur(h.min_min)}).`);
+    }
+    const goal = durOf(h, arg);
+    if (!goal || goal > 1440) return ctx.reply('Nutzung: /habit ziel arbeit 6h · /habit ziel training 1h30 · /habit ziel arbeit aus');
+    await updateHabit(getPool(), P.cid, h.id, { goal_min: goal });
+    return ctx.reply(
+      `✅ ${h.label}: Ziel ${fmtDur(goal)} = 100 %.\n` +
+        `${fmtDur(Math.round(goal * 2 / 3))} wären 67 %, ${fmtDur(Math.round(goal * 4 / 3))} 133 %. In die Gesamtquote zählt ein Habit höchstens mit 100 %.` +
+        (h.weekly_goal_min ? `\nHinweis: Das Wochensoll (${fmtDur(h.weekly_goal_min)}) hat Vorrang. Aus mit /habit woche ${h.key} aus` : ''),
+    );
   }
   if (sub === 'woche') {
     const arg = (a[2] ?? '').toLowerCase();
     if (arg === 'aus') {
       await updateHabit(getPool(), P.cid, h.id, { weekly_goal_min: null });
-      return ctx.reply(`✅ ${h.label}: kein Wochensoll mehr, 100 % = Mindestzeit pro Tag (${fmtDur(h.min_min)}).`);
+      return ctx.reply(`✅ ${h.label}: kein Wochensoll mehr, 100 % = ${h.goal_min ? 'Ziel' : 'Mindestzeit'} pro Tag (${fmtDur(goalOf(h))}).`);
     }
     // Stunden ("38,5", "40") oder Zeitangabe ("38:30", "38h30")
     const hours = /^\d+([.,]\d+)?$/.test(arg) ? parseFloat(arg.replace(',', '.')) * 60 : parseMinutes(arg);
@@ -416,7 +449,7 @@ planner.command('habit', async (ctx) => {
     await updateHabit(getPool(), P.cid, h.id, { weekly_goal_min: min });
     return ctx.reply(
       `✅ ${h.label}: Wochensoll ${fmtDur(min)}.\nWird auf die Tage verteilt, an denen die Aufgabe dran ist` +
-        (h.category === 'work' ? ' (ohne freie Tage und Urlaub).' : '.'),
+        (runsOnFree(h) ? '.' : ' (ohne freie Tage und Urlaub).'),
     );
   }
   if (sub === 'knoepfe' || sub === 'knöpfe' || sub === 'buttons') {
@@ -425,7 +458,7 @@ planner.command('habit', async (ctx) => {
       await updateHabit(getPool(), P.cid, h.id, { buttons: null });
       return ctx.reply(`✅ ${h.label}: Buttons wieder Mindest-, Mittel- und Maximalzeit.`);
     }
-    const values = rest.map(parseMinutes);
+    const values = rest.map((x) => durOf(h, x));
     if (!values.length || values.length > 6 || values.some((v) => !v || v > 1440)) {
       return ctx.reply('Nutzung: /habit knöpfe arbeit 4h 6h 8h 10h (1 bis 6 Zeiten) · /habit knöpfe arbeit standard');
     }
@@ -438,6 +471,17 @@ planner.command('habit', async (ctx) => {
     if (!cat) return ctx.reply('Nutzung: /habit art name arbeit|hustle|habit\nArbeit pausiert an freien Tagen und im Urlaub und zählt nicht in die Quote.');
     await updateHabit(getPool(), P.cid, h.id, { category: cat, counts: cat !== 'work' });
     return ctx.reply(`✅ ${h.label}: ${CATEGORY_LABEL[cat]}`);
+  }
+  if (sub === 'frei') {
+    const v = (a[2] ?? '').toLowerCase();
+    if (!['an', 'aus', 'ja', 'nein'].includes(v)) {
+      return ctx.reply(`${h.label} an freien Tagen und im Urlaub: ${runsOnFree(h) ? '▶ läuft' : '⏸ Pause'}\nÄndern: /habit frei ${h.key} an · /habit frei ${h.key} aus`);
+    }
+    const on = v === 'an' || v === 'ja';
+    await updateHabit(getPool(), P.cid, h.id, { on_free_days: on });
+    return ctx.reply(on
+      ? `▶ ${h.label} läuft jetzt auch an freien Tagen und im Urlaub.`
+      : `⏸ ${h.label} macht an freien Tagen und im Urlaub Pause (keine Erinnerung, zählt dann nicht).`);
   }
   if (sub === 'aus' || sub === 'an') {
     await updateHabit(getPool(), P.cid, h.id, { active: sub === 'an' });
@@ -465,7 +509,10 @@ planner.command('stats', async (ctx) => {
   }
   const kind = k.startsWith('w') ? 'woche' : k.startsWith('m') ? 'monat' : k.startsWith('j') ? 'jahr' : 'heute';
   const per = currentPeriod(kind, P.now);
-  await ctx.reply(await statsFor(P.cid, per.title, per.from, per.to, P.now.day), html);
+  // Statistik auch als App (Mein Bot auf der Homepage), wenn die Adresse https ist
+  const url = appUrl('/mein-bot');
+  const kb = url ? new InlineKeyboard().webApp('📲 In der App öffnen', linkFor(url, ctx.from?.id)) : undefined;
+  await ctx.reply(await statsFor(P.cid, per.title, per.from, per.to, P.now.day), { ...html, reply_markup: kb });
 });
 
 planner.command('stunden', async (ctx) => {
@@ -597,8 +644,10 @@ planner.command('frei', async (ctx) => {
     return ctx.reply(
       `🗓 <b>Freie Tage</b>\nFix: ${freeLabel(P.s.free_days)}\n` +
         `${wname} (${weekLabel(ws)}): ${wk ? freeLabel(wk) + ' (nur diese Woche)' : 'wie fix'}\n` +
-        `Wöchentliche Frage: ${P.s.ask_weekly ? `an (sonntags ${ASK_HOUR}:00)` : 'aus'}\nUrlaub: ${vacText(P.s, P.now.day)}\n\n` +
-        '✅ = frei. Tage antippen zum Ändern, dann „Fertig“.\n/frei fix Sa So · /frei di sa · /frei fragen an',
+        `Wöchentliche Frage: ${P.s.ask_weekly ? `an (sonntags ${ASK_HOUR}:00)` : 'aus'}\nUrlaub: ${vacText(P.s, P.now.day)}\n` +
+        `${esc(await freeHabitsLine(P.cid))}\n\n` +
+        '✅ = frei. Tage antippen zum Ändern, dann „Fertig“.\n▶ läuft an freien Tagen, ⏸ macht Pause: antippen zum Umschalten.\n' +
+        '/frei fix Sa So · /frei di sa · /frei fragen an · /habit frei lesen an',
       { ...html, reply_markup: await freeKb(P.cid, P.s, ws) },
     );
   }
@@ -731,6 +780,16 @@ planner.callbackQuery(/^pl:f:(\d{4}-\d{2}-\d{2}):([0-6])$/, async (ctx) => {
   await saveWeekFree(getPool(), P.cid, ws, [...cur]);
   await ctx.answerCallbackQuery();
   await ctx.editMessageReplyMarkup({ reply_markup: await freeKb(P.cid, P.s, ws) }).catch(() => {});
+});
+
+planner.callbackQuery(/^pl:fh:(\d{4}-\d{2}-\d{2}):(\d+)$/, async (ctx) => {
+  const P = await p(ctx);
+  const h = await getHabit(getPool(), P.cid, Number(ctx.match[2]));
+  if (!h) return ctx.answerCallbackQuery({ text: 'Aufgabe nicht gefunden.' });
+  const on = !runsOnFree(h);
+  await updateHabit(getPool(), P.cid, h.id, { on_free_days: on });
+  await ctx.answerCallbackQuery({ text: `${h.label}: an freien Tagen ${on ? 'läuft' : 'Pause'}` });
+  await ctx.editMessageReplyMarkup({ reply_markup: await freeKb(P.cid, P.s, ctx.match[1]!) }).catch(() => {});
 });
 
 planner.callbackQuery(/^pl:fd:(\d{4}-\d{2}-\d{2})$/, async (ctx) => {

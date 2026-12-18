@@ -17,6 +17,7 @@ const FREE: BotCommand[] = [
   { command: 'termine', description: 'Anstehende Termine' },
   { command: 'training', description: 'Training starten oder fortsetzen' },
   { command: 'plan', description: 'Trainingsplan ansehen und bearbeiten' },
+  { command: 'uebung', description: 'Übung erklärt, z. B. /uebung kniebeugen' },
   { command: 'modus', description: 'Trainingsplan aktivieren' },
   { command: 'verlauf', description: 'Verlauf einer Übung' },
   { command: 'gewicht', description: 'Körpergewicht' },
@@ -30,13 +31,14 @@ const FREE: BotCommand[] = [
   { command: 'insta', description: 'Instagram-Export: Übersicht und Anleitung' },
   { command: 'nichtfolger', description: 'Wer dir nicht zurückfolgt' },
   { command: 'entfolgen', description: 'Entfolgen-Liste abarbeiten' },
-  { command: 'unfollower', description: 'Wer dir entfolgt ist' },
+  { command: 'unfollower', description: 'Wer dir nicht mehr folgt' },
   { command: 'neuefollower', description: 'Wer dir neu folgt' },
   { command: 'igexport', description: 'Listen als CSV' },
   { command: 'igundo', description: 'Abhaken rückgängig machen' },
   { command: 'import', description: 'Hochgeladene Export-Dateien einlesen' },
-  { command: 'anleitung', description: 'Anleitung mit Beispielen' },
-  { command: 'freischaltung', description: 'Extras anfragen: Instagram-Tracker, KI' },
+  { command: 'anleitung', description: 'Bilder und Infos auf der Homepage' },
+  ...(config.chatUrl ? [{ command: 'chat', description: 'Der Chat für alle' }] : []),
+  { command: 'freischaltung', description: 'Extras: Instagram-Tracker, Trainingsplan' },
   { command: 'anfrage', description: 'Nachricht an echte BΛLΛNCΣ, z. B. Plan anfragen' },
   { command: 'unterstuetzen', description: 'Den Bot unterstützen' },
   { command: 'datenschutz', description: 'Was gespeichert wird' },
@@ -68,13 +70,16 @@ const ADMIN: BotCommand[] = [
   { command: 'einladungen', description: 'Offene Einladungen' },
   { command: 'anfragen', description: 'Alle offenen Anfragen mit Buttons' },
   { command: 'nutzer', description: 'Alle Nutzer und Freischaltungen' },
+  { command: 'besucher', description: 'Wer den Bot geöffnet hat, Anfragen, eingelöste Codes' },
   { command: 'freischalten', description: 'Modul freischalten: @name insta|plaene|ki' },
   { command: 'sperren', description: 'Modul sperren' },
+  { command: 'news', description: 'News-Zeile auf die Webseite' },
+  { command: 'rundschreiben', description: 'Nachricht an alle (Postfach, Chat, Bot)' },
 ];
 
 export function commandsFor(modules: Module[], isAdmin: boolean): BotCommand[] {
   const insta = isAdmin || modules.includes('instagram_api');
-  const ai = isAdmin || (insta && modules.includes('ai_replies'));
+  const ai = insta; // KI-Antwortvorschläge gehören zum Tracker
   // Instagram-/KI-Befehle direkt nach /hilfe, damit sie oben in der Vorschau stehen
   return [FREE[0]!, ...(ai ? AI : []), ...(insta ? INSTA : []), ...FREE.slice(1), ...(isAdmin ? ADMIN : [])];
 }
@@ -93,8 +98,11 @@ export async function setUserCommands(api: Api, customerId: number, telegramUser
   else await api.setMyCommands(commandsFor(modules, isAdmin), { scope });
 }
 
-/** Beschreibung im leeren Chat vor dem Start und Kurzbeschreibung im Profil */
+/** Anzeigename, Beschreibung im leeren Chat vor dem Start und Kurzbeschreibung im Profil */
 export async function setBotProfile(api: Api) {
+  // Name nur setzen, wenn er anders ist (Telegram bremst häufiges Umbenennen)
+  const { name } = await api.getMyName().catch(() => ({ name: '' }));
+  if (name !== texts.botName) await api.setMyName(texts.botName).catch((e) => console.warn('Bot-Name:', e?.description ?? e));
   await api.setMyDescription(texts.botDescription);
   await api.setMyShortDescription(texts.botShortDescription);
 }

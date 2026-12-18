@@ -1,10 +1,18 @@
 // Alle längeren Texte an einer Stelle, damit du sie ohne Programmierkenntnisse anpassen kannst.
 // HTML erlaubt: <b>fett</b>, <i>kursiv</i>, <a href="...">Link</a>.
+import { config } from './config.ts';
+
+/** Gibt es den Chat schon? Erst dann wird er überall erwähnt (CHAT_URL in der .env). */
+const chatOn = () => !!config.chatUrl;
+/** Adresse der Homepage ohne https (aus der Chat-Adresse), leer ohne Chat */
+const siteHost = () => {
+  try { return config.chatUrl ? new URL(config.chatUrl).host : ''; } catch { return ''; }
+};
 
 export const texts = {
   welcome: (name: string) =>
     `Willkommen bei <b>echte BΛLΛNCΣ</b>, ${name}! 💜\n\n` +
-    `Ich bin <b>Jarvis</b>, dein Disziplin-Bot. Disziplin baust du dir jeden Tag selbst, Schritt für Schritt. ` +
+    `Ich bin der <b>BΛLΛNCΣ - Orbiter</b>, dein kostenloser Aufgabenplaner und persönlicher Assistent, rund um die Uhr für dich da. Disziplin baust du dir jeden Tag selbst, Schritt für Schritt. ` +
     `Genau dafür bin ich da: Ich erinnere dich, halte dich auf Kurs und zeige dir schwarz auf weiß, ob du durchziehst. ` +
     `<b>Body · Game · Hustle · Mind</b> - alles in einem Chat, ohne App, ohne Abo, ohne Werbung.\n\n` +
     `🏋️ <b>BODY - Training mit Plan</b>\n` +
@@ -25,6 +33,11 @@ export const texts = {
     `🔓 <b>EXTRA - Instagram-Tracker</b> <i>(auf Anfrage: /freischaltung)</i>\n` +
     `Über die offizielle Schnittstelle von Meta - kein Scraping, ganz nach den Regeln von Meta - siehst du jeden Tag, ` +
     `<b>wer bei dir aktiv ist</b> und auf deinen Gegenbesuch wartet, und <b>wen du schon zu lange vergessen hast</b>.\n\n` +
+    (chatOn()
+      ? `💬 <b>CHAT - für alle offen</b>\n` +
+        `Quatschen, motivieren, austauschen: der echte BΛLΛNCΣ Chat. Tippe auf „💬 Chat“ oder schreib /chat. ` +
+        `Auch deine Freunde ohne Einladung können mitchatten.\n\n`
+      : '') +
     `<i>Kleine Schritte, jeden Tag. Das ist echte Balance.</i>\n\n` +
     `👇 Wähle einen Bereich und fang heute an:`,
 
@@ -49,15 +62,15 @@ export const texts = {
       `4. Erinnerung: <code>/time lesen 21:00</code>\n` +
       `5. Termin: <code>/termin Zahnarzt morgen 9:00</code>\n\n` +
       `✨ Fertige Habits mit einem Tipp: /habit vorlagen\n` +
-      `Arbeitszeit mit Wochensoll: <code>/habit woche arbeit 38,5</code> · Erinnerungen einstellen: /erinnerung`,
+      `Was 100 % sind: <code>/habit ziel arbeit 6h</code> · Arbeitszeit mit Wochensoll: <code>/habit woche arbeit 38,5</code> · Erinnerungen einstellen: /erinnerung`,
     instagram:
       `📸 <b>Schnellstart Instagram</b>\n\n` +
       `1. In Instagram deinen Export anfordern (Anleitung: /insta)\n` +
       `2. Die ZIP-Datei hier in den Chat schicken. Oder nur die zwei Dateien <code>following.json</code> und ` +
       `<code>followers_1.json</code> (aus dem Ordner connections/followers_and_following) und danach /import\n` +
       `3. /nichtfolger - wer dir nicht zurückfolgt\n` +
-      `4. /entfolgen - in sicheren 5er-Schritten abarbeiten\n\n` +
-      `Ab dem zweiten Export siehst du mit /unfollower, wer dir entfolgt ist. Tipp: alle 1-2 Wochen exportieren.\n\n` +
+      `4. /entfolgen - in sicheren 5er-Schritten abarbeiten (✅ entfolgt, 🛡 diesmal behalten, 🔒 für immer schützen)\n\n` +
+      `Ab dem zweiten Export siehst du mit /unfollower, wer dir nicht mehr folgt. Tipp: alle 1-2 Wochen exportieren.\n\n` +
       `🔓 Extra auf Anfrage: der <b>Instagram-Tracker</b> zeigt dir jeden Tag, wer bei dir aktiv ist und wem du antworten solltest. ` +
       `Anfragen mit /freischaltung`,
     stats:
@@ -78,35 +91,55 @@ export const texts = {
   planImportHelp:
     `📄 <b>Trainingsplan einspielen</b>\n\n` +
     `Schick mir den Plan jetzt als Text (oder jederzeit als <b>.txt-Datei</b>), zum Beispiel:\n\n` +
-    `<code>Plan: Push Pull Beine\nZyklus: 3 1\n\nTag 1: Push\nBankdrücken: 60kg x 10, 70kg x 8, 80kg x 6\nSchrägbank: 3x10 @ 24kg\nDips (KG): 3x12</code>\n\n` +
+    `<code>Plan: 3er-Split\nZyklus: 3 1\n\nTag 1: Beine/Rücken/Bauch\nKniebeugen: 60kg x 10, 80kg x 8, 100kg x 6\nRudern Langhantel: 3x10 @ 60kg\nBeinheben (KG): 3x12</code>\n\n` +
     `• <code>60kg x 10, 70kg x 8</code> = Gewicht x Wiederholungen je Satz\n` +
     `• <code>3x10 @ 24kg</code> = 3 Sätze à 10 mit 24 kg · <code>3x12-15</code> = Bereich\n` +
     `• <code>(KG)</code> = Körpergewichtsübung · <code>3x60s</code> = Sekunden\n\n` +
     `Du bekommst zuerst eine Vorschau. Vorlage als Datei: /plan vorlage`,
 
-  noInvite:
-    `<b>Jarvis</b> - der Disziplin-Bot von <b>echte BΛLΛNCΣ</b> 💜\n\n` +
+  get noInvite() {
+    return (
+    `<b>BΛLΛNCΣ - Orbiter</b>, dein kostenloser Aufgabenplaner von <b>echte BΛLΛNCΣ</b> 💜\n\n` +
     `Training mit Plan, Habits und Side-Hustle mit Erinnerungen, Instagram im Griff und ein Wochenbericht, ` +
     `der dir ehrlich zeigt, ob du durchziehst.\n\n` +
-    `🔒 Der Zugang ist nur mit Einladung möglich.\n\n` +
-    `<b>Noch keine Einladung?</b> Tippe auf „🙋 Zugang anfragen“. Wenn du magst, erzähl kurz, wer du bist: ` +
-    `<code>/anfrage Hi, ich bin …</code>\n\n` +
+    `✨ <b>Ein Klick und du bist dabei:</b> Tippe auf „✨ Konto aktivieren“. Deine Telegram-Anmeldung ist der Spam-Schutz, ` +
+    `eine Einladung brauchst du nicht mehr. Alles geht danach auch auf der Seite (Kalender, Mein Bot), ` +
+    `hier bekommst du deine Erinnerungen.\n\n` +
     `Du hast einen Code? Dann so: <code>/start DEINCODE</code>
 
 ` +
-    `📘 Was Jarvis alles kann, zeigt dir die Anleitung: /anleitung`,
+    (siteHost() ? `📘 Was der Orbiter alles kann, siehst du mit Bildern auf ${siteHost()}` : '📖 Alle Befehle: /hilfe') +
+    (chatOn()
+      ? `\n\n💬 <b>Der Chat ist für alle offen</b>, auch ohne Einladung. Komm vorbei: /chat oder unten „💬 Chat“.`
+      : '')
+    );
+  },
+
+  /** Anzeigename in Telegram (max. 64 Zeichen) */
+  botName: 'BΛLΛNCΣ - Orbiter',
 
   // Telegram-Profil: Beschreibung im leeren Chat vor dem Start (max. 512 Zeichen) und Kurzbeschreibung (max. 120)
-  botDescription:
-    'Jarvis - der Disziplin-Bot von echte BΛLΛNCΣ 💜\n\n' +
-    'Ich erinnere dich, halte dich auf Kurs und zeige dir, ob du durchziehst:\n\n' +
+  get botDescription() {
+    return (
+    'BΛLΛNCΣ - Orbiter, dein kostenloser Aufgabenplaner von echte BΛLΛNCΣ 💜\n\n' +
+    'Ich erinnere dich und zeige dir, ob du durchziehst:\n\n' +
     '🏋️ Training mit Plan, Vorgaben und Bestwerten\n' +
     '🚀 Habits, Side-Hustle und Termine mit Erinnerungen\n' +
-    '📸 Instagram-Tracker: sagt dir, wer aktiv ist und wem du antworten solltest (offizielle Meta-API)\n' +
-    '🧠 Wochenbericht und Statistik zu deiner Disziplin\n\n' +
-    'Zugang mit Einladung oder auf Anfrage: einfach Start tippen. Extras wie den Instagram-Tracker ' +
-    'fragst du im Bot mit /freischaltung an.',
-  botShortDescription: 'Jarvis, dein Disziplin-Bot: Training, Habits, Side-Hustle & Instagram-Tracker. 💜',
+    '📸 Instagram-Tracker: wer aktiv ist und wem du antworten solltest (offizielle Meta-API)\n' +
+    '🧠 Wochenbericht und Statistik zu deiner Disziplin\n' +
+    (chatOn()
+      ? '💬 Chat für alle, auch ohne Einladung\n\n' +
+        'Einfach Start tippen und Konto aktivieren. Extras: /freischaltung'
+      : '\nZugang mit Einladung oder auf Anfrage: einfach Start tippen. Extras wie den Instagram-Tracker ' +
+        'fragst du im Bot mit /freischaltung an.') +
+    (siteHost() ? `\n\n🌐 Mehr auf ${siteHost()}` : '')
+    );
+  },
+  get botShortDescription() {
+    return chatOn()
+      ? 'BΛLΛNCΣ - Orbiter, dein kostenloser Aufgabenplaner: Habits, Training, Side-Hustle, Instagram-Tracker & Chat. 💜'
+      : 'BΛLΛNCΣ - Orbiter, dein kostenloser Aufgabenplaner: Habits, Training, Side-Hustle & Instagram-Tracker. 💜';
+  },
 
   inviteErrors: {
     invalid: 'Diesen Einladungscode kenne ich nicht. Bitte prüf ihn noch einmal.',
@@ -119,9 +152,10 @@ export const texts = {
     [
       '<b>Allgemein</b>',
       '/hilfe - diese Übersicht',
-      '/anleitung - Anleitung mit Beispielen zu den wichtigsten Funktionen',
+      '/anleitung - Bilder und Infos auf der Homepage',
+      ...(chatOn() ? ['/chat - der Chat für alle öffnen'] : []),
       '/unterstuetzen - den Bot unterstützen',
-      '/freischaltung - Extras wie den Instagram-Tracker anfragen',
+      '/freischaltung - Extras anfragen: Instagram-Tracker, Trainingsplan',
       '/anfrage Text - Nachricht an echte BΛLΛNCΣ (z. B. Trainingsplan anfragen)',
       '/datenschutz - was gespeichert wird',
       '/loeschen - dein Konto und alle Daten löschen',
@@ -131,8 +165,8 @@ export const texts = {
       '/import - hochgeladene Einzeldateien einlesen',
       '/nichtfolger - wer dir nicht zurückfolgt',
       '/entfolgen - 5er-Blöcke zum Abhaken, max. 20 pro Tag',
-      '/igundo [name] - Abhaken rückgängig machen',
-      '/unfollower - wer dir seit dem letzten Export entfolgt ist',
+      '/igundo [name] - Abhaken rückgängig machen (auch 🔒 Schutz aufheben)',
+      '/unfollower - wer dir nicht mehr folgt (seit dem letzten Export)',
       '/neuefollower - wer dir neu folgt',
       '/igexport - Listen als CSV für Excel',
       '',
@@ -146,7 +180,7 @@ export const texts = {
       '/neu [Tage] - neue Kommentierer · /kommentierer - Nicht-Follower mit Kommentar',
       '/apicalls - wie viele Anfragen an Meta gehen',
       '',
-      '<b>KI-Antworten</b> 🔓 (eigene Freischaltung)',
+      '<b>KI-Antworten</b> 🔓 (mit dem Instagram-Tracker)',
       '/ki - KI verbinden (kostenlos) · /antworten - 5 Vorschläge je Kommentar',
       '',
       '<b>Planer</b>',
@@ -166,7 +200,7 @@ export const texts = {
       '<b>Training</b>',
       '/modus [plan] [Position] - Plan aktivieren (Zyklus aus Trainings- und Pausentagen)',
       '/modus ausdauer - Training zählt nach Zeit statt nach Übungen',
-      '/plan - Plan ansehen · /plan add 1 Bankdrücken · /plan tag 1 Push',
+      '/plan - Plan ansehen · /plan add 1 Kniebeugen · /plan tag 1 Beine/Rücken/Bauch',
       '/plan neu Name 3 1 - eigener Plan (3 Trainingstage, 1 Pause)',
       '📄 Plan als .txt-Datei schicken = einspielen · /plan vorlage · /plan export',
       '/training [Tag] - Einheit starten, Satz für Satz eintragen (75x8)',
@@ -181,6 +215,7 @@ export const texts = {
             '/einladungen - offene Einladungen',
             '/anfragen - alle offenen Anfragen (Zugang, Freischaltung, Nachrichten) mit Buttons',
             '/nutzer - alle Nutzer mit Freischaltungen',
+            '/besucher - wer den Bot geöffnet hat, Anfragen, eingelöste Codes, zuletzt aktiv',
             '/freischalten &lt;@name|Nr&gt; &lt;insta|plaene|ki&gt; [Tage]',
             '/sperren &lt;@name|Nr&gt; &lt;insta|plaene|ki&gt;',
             '/plan geben &lt;@name|Nr&gt; Planname - eigenen Plan als Kopie geben',
@@ -201,7 +236,7 @@ export const texts = {
     `<b>Alternative:</b> ZIP entpacken und nur <code>following.json</code> und <code>followers_1.json</code> schicken ` +
     `(Ordner connections/followers_and_following; bei vielen Followern auch followers_2.json usw.). ` +
     `Wenn alle Dateien da sind: /import\n\n` +
-    `Danach siehst du, wer dir nicht zurückfolgt. Ab dem zweiten Export auch, wer dir entfolgt ist. ` +
+    `Danach siehst du, wer dir nicht zurückfolgt. Ab dem zweiten Export auch, wer dir nicht mehr folgt. ` +
     `Tipp: alle 1-2 Wochen einen neuen Export schicken.`,
 
   instaApiLocked:
@@ -225,7 +260,7 @@ export const texts = {
     `Noch keinen Token? Anleitung: /meta`,
 
   // Hauptweg: Instagram-Zugriffstoken aus dem App-Dashboard („Token generieren“). Der Token beginnt trotzdem
-  // mit "EAA…"; das Konto findet Jarvis zuverlässig über die Konto-ID (/verbinden 1784…).
+  // mit "EAA…"; das Konto findet der Orbiter zuverlässig über die Konto-ID (/verbinden 1784…).
   // Graph API Explorer bleibt als Alternative. Menüpunkte im Meta-Dashboard ändern sich gelegentlich.
   metaGuide:
     `📘 <b>Token für die Meta-API erzeugen</b> (einmalig, ca. 10 Minuten)\n\n` +
@@ -248,8 +283,8 @@ export const texts = {
     `Danach unter <b>Tools → Zugriffsschlüssel-Debugger</b> auf 60 Tage verlängern und mit /verbinden schicken.`,
 
   aiLocked:
-    `🔒 KI-Antwortvorschläge sind eine eigene Freischaltung und brauchen den Instagram-Tracker. ` +
-    `Tippe unten auf den Button, um sie anzufragen. Alle Extras: /freischaltung`,
+    `🔒 KI-Antwortvorschläge gehören zum <b>Instagram-Tracker</b>. ` +
+    `Tippe unten auf den Button, um ihn anzufragen. Alle Extras: /freischaltung`,
 
   // Stand Nov. 2026: GroqCloud und Google Gemini, beide mit dauerhaftem Gratis-Kontingent. Menüs können sich ändern.
   aiGuide:
@@ -279,6 +314,8 @@ export const texts = {
     `<b>Datenschutz</b>\n\n` +
     `<b>Was gespeichert wird:</b>\n` +
     `• deine Telegram-ID, dein Telegram-Name und Benutzername\n` +
+    `• wann du den Bot zuletzt benutzt hast und ob du die Anleitung angefordert hast. ` +
+    `Das gilt auch ohne Konto, dann wird es nach 90 Tagen ohne Besuch gelöscht.\n` +
     `• was du selbst einträgst (Planer, Training)\n` +
     `• Instagram-Daten, die du hochlädst oder über deine eigene Meta-App freigibst ` +
     `(z. B. Follower-Listen, Kommentare unter deinen Beiträgen)\n\n` +
@@ -293,7 +330,8 @@ export const texts = {
   deleteConfirm:
     `⚠️ <b>Konto wirklich löschen?</b>\n\n` +
     `Alle deine Daten werden sofort und endgültig gelöscht. Das lässt sich nicht rückgängig machen. ` +
-    `Um den Bot wieder zu nutzen, brauchst du danach eine neue Einladung.`,
+    `Ein neues, leeres Konto kannst du danach jederzeit wieder aktivieren.\n\n` +
+    `💬 <b>Auch dein Chat wird gelöscht:</b> Chatname, Onlinezeit, Platz in der Topliste und alle deine Nachrichten.`,
   deleted: 'Dein Konto und alle Daten wurden gelöscht. Mach’s gut! 👋',
   deleteCancelled: 'Abgebrochen, nichts wurde gelöscht.',
 };

@@ -5,7 +5,9 @@
   "exports": {
     "./crypto": "./src/crypto.ts",
     "./customers": "./src/customers.ts",
-    "./notifications": "./src/notifications.ts"
+    "./notifications": "./src/notifications.ts",
+    "./notify-defaults": "./src/notify-defaults.ts",
+    "./signups": "./src/signups.ts"
   },
   "dependencies": {
     "@echte-balance/db": "*"

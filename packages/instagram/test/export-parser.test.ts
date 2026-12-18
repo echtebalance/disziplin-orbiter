@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { zipSync, strToU8 } from 'fflate';
-import { parseListJson, extractFromZip, kindOfFile, mergeLists, ExportError } from '../src/export-parser.ts';
+import { parseListJson, extractFromZip, kindOfFile, mergeLists, zipDate, dateFromName, ExportError, MAX_ZIP_FILES } from '../src/export-parser.ts';
 
 // Aktuelles Format: following.json als Objekt, Name in "title"
 const following = JSON.stringify({
@@ -66,4 +66,33 @@ test('mehrere Follower-Dateien werden ohne Doppelte zusammengeführt', () => {
   ]);
   assert.deepEqual(merged.followers.map((x) => x.username), ['a', 'b', 'c']);
   assert.deepEqual(merged.following.map((x) => x.username), ['x']);
+});
+
+test('Datum des Exports aus der ZIP und aus dem Dateinamen', () => {
+  const zip = zipSync({
+    'connections/followers_and_following/following.json': [strToU8(following), { mtime: new Date(2025, 10, 28, 12, 0, 0) }],
+    'connections/followers_and_following/followers_1.json': [strToU8(followers), { mtime: new Date(2025, 10, 27, 12, 0, 0) }],
+    'media/foto.jpg': [strToU8('x'), { mtime: new Date(2026, 0, 5, 12, 0, 0) }], // zählt nicht
+  });
+  assert.equal(zipDate(zip)?.toISOString(), '2025-11-28T12:00:00.000Z');
+  assert.equal(zipDate(new Uint8Array([1, 2, 3])), null);
+  assert.equal(dateFromName('instagram-echte_balance-2025-11-28-AbCd.zip')?.toISOString(), '2025-11-28T00:00:00.000Z');
+  assert.equal(dateFromName('export.zip'), null);
+  assert.equal(dateFromName('x-2025-02-30.zip'), null, 'kein echtes Datum');
+});
+
+test('ZIP-Bombe: zu viele oder zusammen zu große Listen werden abgelehnt, bevor alles entpackt ist', () => {
+  // viele kleine Listen: mehr als MAX_ZIP_FILES
+  const many: Record<string, Uint8Array> = {};
+  for (let i = 1; i <= MAX_ZIP_FILES + 1; i++) many[`followers_${i}.json`] = strToU8('[]');
+  assert.throws(() => extractFromZip(zipSync(many)), /zu groß oder enthält zu viele/);
+  // wenige, aber zusammen über der Grenze (3 × 25 MB Leerzeichen, gepackt nur wenige KB)
+  const big = new Uint8Array(25 * 1024 * 1024).fill(32);
+  const bomb = zipSync({ 'followers_1.json': big, 'followers_2.json': big, 'following.json': big }, { level: 9 });
+  assert.ok(bomb.length < 1024 * 1024);
+  assert.throws(() => extractFromZip(bomb), ExportError);
+  // genau an der Grenze der Anzahl geht es noch
+  const ok: Record<string, Uint8Array> = { 'following.json': strToU8('[]') };
+  for (let i = 1; i < MAX_ZIP_FILES; i++) ok[`followers_${i}.json`] = strToU8('[]');
+  assert.equal(extractFromZip(zipSync(ok)).files.length, MAX_ZIP_FILES);
 });

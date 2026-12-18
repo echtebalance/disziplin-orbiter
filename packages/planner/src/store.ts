@@ -1,7 +1,7 @@
 // Datenbankzugriff des Planers. Jede Funktion ist auf einen Kunden beschränkt (customer_id),
 // auch wenn die ID aus einem Button kommt: niemand kann fremde Aufgaben oder Termine ändern.
 import type { Queryable } from '@echte-balance/db';
-import { ALL_DAYS, addDays, norm, weekStart, dowOf } from './time.ts';
+import { ALL_DAYS, addDays, norm, weekStart, dowOf, nowIn } from './time.ts';
 
 export type Category = 'work' | 'hustle' | 'habit';
 
@@ -20,7 +20,33 @@ export interface Habit {
   pos: number;
   weekly_goal_min: number | null; // Wochensoll, verteilt auf die Tage, an denen die Aufgabe dran ist
   buttons: number[] | null; // eigene Zeit-Buttons in Minuten
+  goal_min: number | null; // Ziel pro Tag (= 100 %), null = Mindestzeit
+  on_free_days: boolean | null; // an freien Tagen und im Urlaub: true läuft, false Pause, null = Vorgabe
 }
+
+/** Was an einem Tag 100 % sind: das eingestellte Ziel, sonst die Mindestzeit */
+export const goalOf = (h: Pick<Habit, 'goal_min' | 'min_min'>) => h.goal_min ?? h.min_min;
+
+/** Ziel pro Tag in Minuten: eigenes Ziel, sonst Wochensoll geteilt durch die Tage (auf 5 Min gerundet), sonst null */
+export function dailyGoal(h: Pick<Habit, 'goal_min' | 'weekly_goal_min' | 'days'>): number | null {
+  if (h.goal_min) return h.goal_min;
+  if (h.weekly_goal_min) return Math.max(5, Math.round(h.weekly_goal_min / Math.max(1, h.days.length || 7) / 5) * 5);
+  return null;
+}
+
+/**
+ * Zeit-Knöpfe für "erledigt?" (Bot, Chat, Seite): eigene Knöpfe, sonst Mindest-, Mittel- und Höchstzeit.
+ * Ein Ziel (z. B. Arbeit 6 Std) ist immer dabei, damit man es nicht eintippen muss. Aufsteigend.
+ */
+export function timeButtons(h: Pick<Habit, 'min_min' | 'max_min' | 'buttons' | 'goal_min' | 'weekly_goal_min' | 'days'>): number[] {
+  const goal = dailyGoal(h);
+  const mid = Math.round((h.min_min + h.max_min) / 2 / 5) * 5;
+  const base = h.buttons?.length ? h.buttons : goal ? [h.min_min, h.max_min] : [h.min_min, mid, h.max_min];
+  return [...new Set(goal ? [...base, goal] : base)].filter((m) => m > 0 && m <= 1440).sort((a, b) => a - b);
+}
+
+/** Läuft das Habit an freien Tagen und im Urlaub? Vorgabe: Arbeit nein, alles andere ja */
+export const runsOnFree = (h: Pick<Habit, 'on_free_days' | 'category'>) => h.on_free_days ?? h.category !== 'work';
 
 export interface PlannerSettings {
   free_days: number[];
@@ -31,12 +57,12 @@ export interface PlannerSettings {
 export const VACATION_OPEN = '9999-12-31';
 
 const HABIT_COLS = `id, key, label, category, min_min, max_min, to_char(start_time, 'HH24:MI') AS start_time,
-  days, remind, active, counts, pos, weekly_goal_min, buttons`;
+  days, remind, active, counts, pos, weekly_goal_min, buttons, goal_min, on_free_days`;
 const toHabit = (r: any): Habit => ({ ...r, id: Number(r.id) });
 
 // Vorlage für neue Nutzer - alles änder- und löschbar.
 // Arbeit standardmäßig Mo-Fr, damit ein Wochensoll (/habit woche arbeit 38,5) auf 5 Tage verteilt wird.
-const DEFAULT_HABITS: Omit<Habit, 'id' | 'start_time' | 'remind' | 'active' | 'pos' | 'weekly_goal_min' | 'buttons'>[] = [
+const DEFAULT_HABITS: Omit<Habit, 'id' | 'start_time' | 'remind' | 'active' | 'pos' | 'weekly_goal_min' | 'buttons' | 'goal_min' | 'on_free_days'>[] = [
   { key: 'arbeit', label: 'Arbeit (Beruf)', category: 'work', min_min: 360, max_min: 540, counts: false, days: [1, 2, 3, 4, 5] },
   { key: 'sidehustle', label: 'Side-Hustle', category: 'hustle', min_min: 60, max_min: 180, counts: true, days: ALL_DAYS },
   { key: 'training', label: 'Training', category: 'habit', min_min: 60, max_min: 120, counts: true, days: ALL_DAYS },
@@ -107,6 +133,11 @@ export async function freeDaysFor(db: Queryable, customerId: number, s: PlannerS
   return (await getWeekFree(db, customerId, weekStart(day))) ?? s.free_days;
 }
 
+/**
+ * Urlaub laut Einstellung (an, bis einschließlich vacation_until). Gilt nur für heute und später: vergangene
+ * Urlaubstage stehen in planner.vacation_days (trägt der Bot jeden Tag ein). Sonst wären bei eingeschaltetem
+ * Urlaub alle früheren Tage auch „Urlaub“.
+ */
 export const onVacation = (s: PlannerSettings, day: string) => s.vacation_until !== null && day <= s.vacation_until;
 
 /** Arbeit pausiert an freien Tagen und im Urlaub. */
@@ -115,7 +146,7 @@ export async function workPaused(db: Queryable, customerId: number, s: PlannerSe
 }
 
 /** Tage im Zeitraum, an denen die Arbeit pausiert (frei oder Urlaub), für die Statistik */
-export async function pausedDays(db: Queryable, customerId: number, s: PlannerSettings, from: string, to: string) {
+export async function pausedDays(db: Queryable, customerId: number, s: PlannerSettings, from: string, to: string, todayDay?: string) {
   const weeks = await db.query(
     'SELECT week_start, days FROM planner.week_free WHERE customer_id = $1 AND week_start BETWEEN $2 AND $3',
     [customerId, weekStart(from), to],
@@ -125,8 +156,10 @@ export async function pausedDays(db: Queryable, customerId: number, s: PlannerSe
     customerId, from, to,
   ]);
   const out = new Set<string>(vac.rows.map((r) => r.day as string));
+  // Urlaub laut Einstellung erst ab heute (Zeitzone des Kunden); frühere Tage nur, wenn eingetragen
+  const today = todayDay ?? nowIn((await db.query('SELECT timezone FROM core.customers WHERE id = $1', [customerId])).rows[0]?.timezone ?? 'Europe/Vienna').day;
   for (let d = from; d <= to; d = addDays(d, 1)) {
-    if (onVacation(s, d) || (weekFree.get(weekStart(d)) ?? s.free_days).includes(dowOf(d))) out.add(d);
+    if ((d >= today && onVacation(s, d)) || (weekFree.get(weekStart(d)) ?? s.free_days).includes(dowOf(d))) out.add(d);
   }
   return out;
 }
@@ -185,7 +218,7 @@ export async function createHabit(
 }
 
 type HabitPatch = Partial<
-  Pick<Habit, 'label' | 'category' | 'min_min' | 'max_min' | 'start_time' | 'days' | 'remind' | 'active' | 'counts' | 'weekly_goal_min' | 'buttons'>
+  Pick<Habit, 'label' | 'category' | 'min_min' | 'max_min' | 'start_time' | 'days' | 'remind' | 'active' | 'counts' | 'weekly_goal_min' | 'buttons' | 'goal_min' | 'on_free_days'>
 >;
 
 export async function updateHabit(db: Queryable, customerId: number, id: number, patch: HabitPatch) {

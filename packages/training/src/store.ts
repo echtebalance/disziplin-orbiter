@@ -20,6 +20,7 @@ export interface Exercise {
   name: string;
   bodyweight: boolean;
   target: TargetSet[] | null; // Vorgabe je Satz (aus Trainingsplan.txt)
+  link_next: boolean; // Power-Satz: mit der nächsten Übung verbunden
 }
 export interface LoggedSet extends SetRow {
   id: number;
@@ -31,7 +32,8 @@ export interface Session {
   day: string;
   planId: number;
   dayIdx: number;
-  ex: { name: string; bw: boolean; target?: TargetSet[] | null }[];
+  /** link = mit der nächsten Übung verbunden (Power-Satz, aus dem Plan oder spontan) */
+  ex: { name: string; bw: boolean; target?: TargetSet[] | null; link?: boolean }[];
   i: number; // aktuelle Übung
   vol: number;
   done: number[]; // abgeschlossene Übungen
@@ -48,6 +50,7 @@ export interface TrainingState {
   bw_ask: boolean;
   bw_time: string;
   bw_pending: string | null;
+  power_auto: boolean; // Power-Satz: nach jedem Satz automatisch wechseln
 }
 
 const num = (r: any, ...keys: string[]) => {
@@ -79,12 +82,12 @@ export async function ensureTraining(db: Queryable, customerId: number): Promise
 
 export async function getState(db: Queryable, customerId: number): Promise<TrainingState> {
   const { rows } = await db.query(
-    `SELECT active_plan_id, cycle_start, session, bw_ask, to_char(bw_time, 'HH24:MI') AS bw_time, bw_pending
+    `SELECT active_plan_id, cycle_start, session, bw_ask, to_char(bw_time, 'HH24:MI') AS bw_time, bw_pending, power_auto
      FROM training.state WHERE customer_id = $1`,
     [customerId],
   );
   const r = rows[0];
-  if (!r) return { active_plan_id: null, cycle_start: null, session: null, bw_ask: false, bw_time: '07:00', bw_pending: null };
+  if (!r) return { active_plan_id: null, cycle_start: null, session: null, bw_ask: false, bw_time: '07:00', bw_pending: null, power_auto: true };
   const s = num(r, 'active_plan_id') as TrainingState;
   if (s.session && Date.now() / 1000 - s.session.ts > SESSION_HOURS * 3600) s.session = null; // abgelaufen
   return s;
@@ -160,14 +163,16 @@ export async function renameDay(db: Queryable, customerId: number, planId: numbe
 
 // ---------- Übungen im Plan ----------
 
-const EX_COLS = 'e.id, e.plan_id, e.day_idx, e.pos, e.name, e.bodyweight, e.target';
+const EX_COLS = 'e.id, e.plan_id, e.day_idx, e.pos, e.name, e.bodyweight, e.target, e.link_next';
 
 export async function exercises(db: Queryable, planId: number, dayIdx: number): Promise<Exercise[]> {
   const { rows } = await db.query(
     `SELECT ${EX_COLS} FROM training.plan_exercises e WHERE e.plan_id = $1 AND e.day_idx = $2 ORDER BY e.pos, e.id`,
     [planId, dayIdx],
   );
-  return rows.map((r) => num(r, 'id', 'plan_id'));
+  const list = rows.map((r) => num(r, 'id', 'plan_id')) as Exercise[];
+  if (list.length) list[list.length - 1]!.link_next = false; // die letzte Übung hat keine nächste
+  return list;
 }
 
 /** Übung nur, wenn sie zu einem Plan dieses Kunden gehört. */
@@ -207,6 +212,16 @@ export async function toggleBodyweight(db: Queryable, customerId: number, id: nu
   return rows[0]?.bodyweight ?? null;
 }
 
+/** Power-Satz: Übung mit der nächsten verbinden oder lösen. Neuer Wert, null = gibt es nicht */
+export async function toggleLinkNext(db: Queryable, customerId: number, id: number): Promise<boolean | null> {
+  const { rows } = await db.query(
+    `UPDATE training.plan_exercises e SET link_next = NOT e.link_next FROM training.plans p
+     WHERE e.plan_id = p.id AND p.customer_id = $1 AND e.id = $2 RETURNING e.link_next`,
+    [customerId, id],
+  );
+  return rows[0]?.link_next ?? null;
+}
+
 /** Verschiebt eine Übung um eine Position nach oben (-1) oder unten (+1). */
 export async function moveExercise(db: Queryable, customerId: number, id: number, dir: -1 | 1): Promise<number | null> {
   const ex = await getExercise(db, customerId, id);
@@ -218,6 +233,10 @@ export async function moveExercise(db: Queryable, customerId: number, id: number
   [list[i], list[j]] = [list[j]!, list[i]!];
   for (const [k, e] of list.entries()) {
     await db.query('UPDATE training.plan_exercises SET pos = $2 WHERE id = $1', [e.id, k + 1]);
+  }
+  // Power-Satz: beim Verschieben lösen sich die Verbindungen rund um die beiden Übungen
+  for (const k of [i - 1, i, j - 1, j]) {
+    if (list[k]) await db.query('UPDATE training.plan_exercises SET link_next = false WHERE id = $1', [list[k]!.id]);
   }
   return j;
 }
@@ -431,8 +450,8 @@ export async function importPlan(db: Queryable, customerId: number, p: PlanText,
     await renameDay(db, customerId, plan.id, d, day.name);
     for (const [i, e] of day.exercises.entries()) {
       await db.query(
-        'INSERT INTO training.plan_exercises (plan_id, day_idx, pos, name, bodyweight, target) VALUES ($1, $2, $3, $4, $5, $6)',
-        [plan.id, d, i + 1, e.name, e.bodyweight, e.targets.length ? JSON.stringify(e.targets) : null],
+        'INSERT INTO training.plan_exercises (plan_id, day_idx, pos, name, bodyweight, target, link_next) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+        [plan.id, d, i + 1, e.name, e.bodyweight, e.targets.length ? JSON.stringify(e.targets) : null, !!e.linkNext && i < day.exercises.length - 1],
       );
     }
   }
@@ -448,7 +467,7 @@ export async function planAsText(db: Queryable, customerId: number, planId: numb
     const ex = await exercises(db, plan.id, d);
     days.push({
       name: await dayName(db, plan.id, d),
-      exercises: ex.map((e) => ({ name: e.name, bodyweight: e.bodyweight, targets: e.target ?? [] })),
+      exercises: ex.map((e) => ({ name: e.name, bodyweight: e.bodyweight, targets: e.target ?? [], ...(e.link_next ? { linkNext: true } : {}) })),
     });
   }
   return { name: plan.name, trainDays: plan.train_days, restDays: plan.rest_days, days, warnings: [] };
@@ -466,4 +485,52 @@ export async function copyPlan(db: Queryable, fromCustomerId: number, planId: nu
   const copy = await importPlan(db, toCustomerId, source);
   await db.query('UPDATE training.plans SET origin_plan_id = $2 WHERE id = $1', [copy.id, planId]);
   return { ...copy, origin_plan_id: planId };
+}
+
+export interface ExerciseOverview {
+  name: string;
+  lastDay: string;
+  last: { weight: number; reps: number; sets: number };
+  best: { weight: number; reps: number; day: string };
+  days: number;
+  /** bestes Gewicht je Woche (Montag), älteste zuerst; nur Wochen mit Sätzen */
+  weeks: { week: string; weight: number; reps: number }[];
+}
+
+/** Fortschritt pro Übung seit `from` (nur lesen, aus den Sätzen im Bot), zuletzt trainierte oben */
+export async function exerciseOverview(db: Queryable, customerId: number, from: string, limit = 40): Promise<ExerciseOverview[]> {
+  const { rows } = await db.query(
+    `WITH s AS (SELECT * FROM training.sets WHERE customer_id = $1 AND day >= $2),
+     ex AS (
+       SELECT lower(exercise) AS k, max(day) AS last_day, count(DISTINCT day)::int AS days FROM s GROUP BY 1 ORDER BY max(day) DESC LIMIT $3
+     ),
+     last AS (
+       SELECT DISTINCT ON (lower(exercise)) lower(exercise) AS k, exercise AS name, weight, reps, sets FROM s
+       ORDER BY lower(exercise), day DESC, id DESC
+     ),
+     best AS (
+       SELECT DISTINCT ON (lower(exercise)) lower(exercise) AS k, weight, reps, day FROM s
+       ORDER BY lower(exercise), weight DESC, reps DESC, day DESC
+     ),
+     wk AS (
+       SELECT k, json_agg(json_build_object('week', week, 'weight', weight, 'reps', reps) ORDER BY week) AS weeks FROM (
+         SELECT DISTINCT ON (lower(exercise), date_trunc('week', day)) lower(exercise) AS k,
+           to_char(date_trunc('week', day), 'YYYY-MM-DD') AS week, weight, reps
+         FROM s ORDER BY lower(exercise), date_trunc('week', day), weight DESC, reps DESC
+       ) w GROUP BY k
+     )
+     SELECT ex.k, ex.last_day, ex.days, last.name, last.weight, last.reps, last.sets,
+       best.weight AS best_weight, best.reps AS best_reps, best.day AS best_day, wk.weeks
+     FROM ex JOIN last USING (k) JOIN best USING (k) JOIN wk USING (k)
+     ORDER BY ex.last_day DESC, ex.k`,
+    [customerId, from, limit],
+  );
+  return rows.map((r) => ({
+    name: r.name,
+    lastDay: r.last_day,
+    last: { weight: Number(r.weight), reps: Number(r.reps), sets: Number(r.sets) },
+    best: { weight: Number(r.best_weight), reps: Number(r.best_reps), day: r.best_day },
+    days: r.days,
+    weeks: r.weeks,
+  }));
 }

@@ -1,6 +1,7 @@
 // Verbindung zur Meta-API pro Kunde, sparsamer Abgleich der Kommentare und die Auswertungen
 // für /status (wer kommentiert bei mir) und unbeantwortete Kommentare.
 import type { Queryable } from '@echte-balance/db';
+import { SNAPSHOT_ORDER } from './snapshots.ts';
 import { decryptSecret, encryptSecret } from '@echte-balance/core/crypto';
 import { isEmojiOnly, type IgComment, type IgMe, type MetaClient, type TokenKind } from './meta-api.ts';
 
@@ -337,7 +338,7 @@ export async function dismissComment(db: Queryable, accountId: number, commentId
 /** Erste Kommentare neuer Leute in den letzten Tagen, mit Follow-Status aus dem letzten Export */
 export async function newCommenters(db: Queryable, accountId: number, days: number) {
   const { rows } = await db.query(
-    `WITH snap AS (SELECT id FROM instagram.snapshots WHERE account_id = $1 ORDER BY id DESC LIMIT 1),
+    `WITH snap AS (SELECT id FROM instagram.snapshots WHERE account_id = $1 ORDER BY ${SNAPSHOT_ORDER} LIMIT 1),
      firsts AS (
        SELECT lower(c.username) AS username, min(c.commented_at) AS first_at, count(*)::int AS n
        FROM instagram.comments c WHERE c.account_id = $1 AND c.parent_id IS NULL

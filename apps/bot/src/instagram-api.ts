@@ -3,16 +3,20 @@
 import { Composer, InlineKeyboard } from 'grammy';
 import { getPool } from '@echte-balance/db';
 import { hasModule } from '@echte-balance/core/customers';
-import { getNotification, setNotification, type NotificationSetting } from '@echte-balance/core/notifications';
+import { getNotification, setNotification } from '@echte-balance/core/notifications';
 import { parseTime } from '@echte-balance/planner/time';
 import { createMetaClient, MetaApiError, tokenKind } from '@echte-balance/instagram/meta-api';
 import {
+  neglectRules as sharedNeglectRules, syncIfStale, UNANSWERED_DEFAULT, NEGLECTED_DEFAULT,
+} from '@echte-balance/instagram/tracker';
+import {
   apiCallLogger, apiCallStats, apiCallsPerAccount,
-  connectAccount, disconnectAccount, dismissComment, getApiAccount, listSnoozed, markTokenInvalid, neglectedCommenters,
-  newCommenters, readToken, snooze, syncComments, topCommenters, unansweredComments, unsnooze, NEGLECT_DEFAULTS, SNOOZE_DAYS,
+  connectAccount, disconnectAccount, dismissComment, getApiAccount, listSnoozed, neglectedCommenters,
+  newCommenters, snooze, topCommenters, unansweredComments, unsnooze, SNOOZE_DAYS,
   type ApiAccount, type NeglectRules, type OpenComment,
 } from '@echte-balance/instagram/comments';
 import { getOrCreateAccount, openNonFollowers } from '@echte-balance/instagram/snapshots';
+import { connectWithToken, tokenValidity } from '@echte-balance/instagram/connect';
 import { profileUrl } from '@echte-balance/instagram/csv';
 import { config } from './config.ts';
 import { unlockKb } from './unlock.ts';
@@ -27,27 +31,9 @@ const clip = (s: string, n: number) => {
   const t = s.replace(/\s+/g, ' ').trim();
   return t.length > n ? t.slice(0, n - 1) + '…' : t;
 };
-const SYNC_MAX_AGE_MIN = 15; // auf Abruf höchstens alle 15 Minuten neu laden
+export { UNANSWERED_DEFAULT, NEGLECTED_DEFAULT } from '@echte-balance/instagram/tracker';
 
-export const UNANSWERED_DEFAULT: NotificationSetting = { enabled: true, localTime: '19:00', options: {} };
-/** Aktive Kommentierer, bei denen man sich lange nicht gemeldet hat - kommt mit derselben täglichen Nachricht */
-export const NEGLECTED_DEFAULT: NotificationSetting = {
-  enabled: true,
-  localTime: null,
-  options: { min_comments: NEGLECT_DEFAULTS.minComments, window_days: NEGLECT_DEFAULTS.windowDays, after_days: NEGLECT_DEFAULTS.afterDays },
-};
-
-export async function neglectRules(customerId: number): Promise<{ enabled: boolean; rules: NeglectRules }> {
-  const s = await getNotification(getPool(), customerId, 'ig_neglected', NEGLECTED_DEFAULT);
-  return {
-    enabled: s.enabled,
-    rules: {
-      minComments: Number(s.options.min_comments ?? NEGLECT_DEFAULTS.minComments),
-      windowDays: Number(s.options.window_days ?? NEGLECT_DEFAULTS.windowDays),
-      afterDays: Number(s.options.after_days ?? NEGLECT_DEFAULTS.afterDays),
-    },
-  };
-}
+export const neglectRules = (customerId: number) => sharedNeglectRules(getPool(), customerId);
 
 type Neglected = Awaited<ReturnType<typeof neglectedCommenters>>;
 
@@ -72,34 +58,17 @@ async function requireUnlocked(ctx: BotContext): Promise<boolean> {
   return false;
 }
 
-// ---------- Abgleich mit Schutz vor parallelen Läufen ----------
-
-const running = new Set<number>();
+// ---------- Abgleich (gemeinsam mit der Webseite) ----------
 
 export type SyncOutcome = { ok: true; acc: ApiAccount } | { ok: false; message: string };
 
 /** Gleicht ab, wenn der letzte Abgleich älter als maxAgeMin ist. */
-export async function ensureSynced(accountId: number, maxAgeMin = SYNC_MAX_AGE_MIN): Promise<SyncOutcome> {
-  const acc = await getApiAccount(getPool(), accountId);
-  if (!acc) return { ok: false, message: 'Noch kein Instagram-Konto verbunden. Anleitung: /meta, danach /verbinden' };
-  if (acc.status === 'token_invalid') return { ok: false, message: texts.instaTokenInvalid };
-  const fresh = acc.lastSyncAt && Date.now() - new Date(acc.lastSyncAt).getTime() < maxAgeMin * 60_000;
-  if (fresh || running.has(accountId)) return { ok: true, acc };
-  running.add(accountId);
-  try {
-    const token = await readToken(getPool(), accountId, config.tokenKey);
-    await syncComments(getPool(), acc, createMetaClient(token!, fetch, acc.tokenKind, apiCallLogger(getPool(), accountId)));
-    return { ok: true, acc };
-  } catch (err) {
-    if (err instanceof MetaApiError && err.tokenInvalid) {
-      await markTokenInvalid(getPool(), accountId);
-      return { ok: false, message: texts.instaTokenInvalid };
-    }
-    if (err instanceof MetaApiError) return { ok: false, message: `Instagram meldet einen Fehler: ${err.message}` };
-    throw err;
-  } finally {
-    running.delete(accountId);
-  }
+export async function ensureSynced(accountId: number, maxAgeMin?: number): Promise<SyncOutcome> {
+  const r = await syncIfStale(getPool(), accountId, config.tokenKey, maxAgeMin);
+  if (r.ok) return r;
+  if (r.reason === 'error') return { ok: false, message: r.message };
+  if (r.reason === 'invalid') return { ok: false, message: texts.instaTokenInvalid };
+  return { ok: false, message: 'Noch kein Instagram-Konto verbunden. Anleitung: /meta, danach /verbinden' };
 }
 
 const account = (ctx: BotContext) => getOrCreateAccount(getPool(), ctx.customer!.id);
@@ -142,33 +111,21 @@ instagramApi.on('message:text', async (ctx, next) => {
   const igUserId = pending && pending.until > Date.now() ? pending.igUserId : undefined;
   awaitingToken.delete(cid);
   const wait = await ctx.reply('🔐 Token erhalten und aus dem Chat gelöscht. Ich prüfe ihn bei Instagram …');
-  try {
-    const accountId = await account(ctx);
-    const logCall = apiCallLogger(getPool(), accountId);
-    const probe = createMetaClient(text, fetch, kind, logCall);
-    const me = igUserId ? await probe.account(igUserId) : await probe.me();
-    // Manche EAA-Tokens (Login über Instagram) gelten am Instagram-Server → dann diesen verwenden
-    const effective = me.kind ?? kind;
-    const client = createMetaClient(text, fetch, effective, logCall);
-    const expiresAt = effective === kind ? await client.expiresAt() : new Date(Date.now() + 60 * 86_400_000);
-    await connectAccount(getPool(), accountId, me, text, config.tokenKey, effective, expiresAt);
-    const r = await ensureSynced(accountId, 0);
-    const validity = expiresAt
-      ? `Gültig bis ${expiresAt.toLocaleDateString('de-AT')}` +
-        (effective === 'instagram' ? ', ich versuche ihn automatisch zu verlängern.' : '. Ich erinnere dich eine Woche vorher, einen neuen zu erzeugen.')
-      : 'Der Token läuft nicht ab.';
-    await ctx.api.editMessageText(
-      ctx.chat.id,
-      wait.message_id,
-      `✅ Verbunden mit <b>@${esc(me.username)}</b>.\n${validity}\n` +
-        (r.ok ? 'Kommentare der neuesten Beiträge sind geladen.\n\n' : `⚠️ ${esc(r.message)}\n\n`) +
-        'Jetzt ausprobieren: /status · /unbeantwortet · /benachrichtigung',
-      html,
-    );
-  } catch (err) {
-    const msg = err instanceof MetaApiError ? err.message : 'Unbekannter Fehler';
-    await ctx.api.editMessageText(ctx.chat.id, wait.message_id, `❌ Instagram hat den Token abgelehnt: ${esc(msg)}\n\nAnleitung: /meta`, html);
+  const accountId = await account(ctx);
+  const c = await connectWithToken(getPool(), accountId, text, config.tokenKey, { igUserId });
+  if (!c.ok) {
+    await ctx.api.editMessageText(ctx.chat.id, wait.message_id, `❌ Instagram hat den Token abgelehnt: ${esc(c.message)}\n\nAnleitung: /meta`, html);
+    return;
   }
+  const r = await ensureSynced(accountId, 0);
+  await ctx.api.editMessageText(
+    ctx.chat.id,
+    wait.message_id,
+    `✅ Verbunden mit <b>@${esc(c.username)}</b>.\n${tokenValidity(c.expiresAt, c.kind)}\n` +
+      (r.ok ? 'Kommentare der neuesten Beiträge sind geladen.\n\n' : `⚠️ ${esc(r.message)}\n\n`) +
+      'Jetzt ausprobieren: /status · /unbeantwortet · /benachrichtigung\nAlles auch auf der Seite unter Mein Bot › Tracker.',
+    html,
+  );
 });
 
 instagramApi.command('trennen', async (ctx) => {

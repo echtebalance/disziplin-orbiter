@@ -172,3 +172,10 @@ export function parseTermin(text: string, now: LocalNow): { title: string; day: 
   }
   return { title, day, time };
 }
+
+/** Wie parseMinutes, aber eine bloße Zahl gilt als Stunden ("7,5" → 450, "8" → 480). Für Arbeit. */
+export function parseHours(input: unknown): number | null {
+  const s = String(input ?? '').trim().replace(',', '.');
+  if (/^\d+(\.\d+)?$/.test(s)) return Math.round(parseFloat(s) * 60);
+  return parseMinutes(input);
+}

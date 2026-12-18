@@ -3,9 +3,13 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./exercise-catalog": "./src/exercise-catalog.ts",
     "./parse": "./src/parse.ts",
     "./store": "./src/store.ts",
-    "./plan-text": "./src/plan-text.ts"
+    "./plan-text": "./src/plan-text.ts",
+    "./plan-edit": "./src/plan-edit.ts",
+    "./session": "./src/session.ts",
+    "./suggest": "./src/suggest.ts"
   },
   "dependencies": {
     "@echte-balance/db": "*",

@@ -24,6 +24,16 @@ import {
   saveMessage,
   markMessageDone,
   openRequests,
+  recordVisit,
+  recordGuide,
+  pruneVisitors,
+  visitorOverview,
+  unlockStates,
+  ensureCustomer,
+  requestSiteAccess,
+  decideSiteAccess,
+  hasCustomer,
+  SITE_REQUEST_NOTE,
 } from '../src/customers.ts';
 
 const skip = !process.env.DATABASE_URL && 'DATABASE_URL fehlt';
@@ -107,6 +117,30 @@ test('Kunden finden per @name, Nummer und Telegram-ID; Username wird aktualisier
     assert.equal(await findCustomer(c, 'quatsch'), null);
   }));
 
+test('Webseiten-Anfrage (Baustelle): gespeichert, im Admin sichtbar, Entscheidung nur einmal, nach Ablehnung neu', { skip }, () =>
+  inRollback(async (c) => {
+    const who = tg(30, 'webseite');
+    await ensureCustomer(c, who);
+    assert.equal(await hasCustomer(c, who.id), true);
+    assert.equal(await hasCustomer(c, tg(31).id), false);
+    assert.equal(await requestSiteAccess(c, who), 'created');
+    assert.equal(await requestSiteAccess(c, who), 'open', 'liegt schon vor');
+    const open = (await openRequests(c)).access.find((a) => a.telegramUserId === who.id);
+    assert.equal(open?.message, SITE_REQUEST_NOTE, 'steht im Admin-Menü');
+    assert.equal(await decideSiteAccess(c, who.id, true), true);
+    assert.equal(await decideSiteAccess(c, who.id, false), false, 'schon entschieden');
+    assert.equal(await requestSiteAccess(c, who), 'approved');
+    // alte Bot-Nachricht ohne gespeicherte Anfrage: Entscheidung wird trotzdem gespeichert
+    const old = tg(32);
+    assert.equal(await decideSiteAccess(c, old.id, true), true);
+    assert.equal((await getAccessRequest(c, old.id))?.status, 'approved');
+    // nach einer Ablehnung darf man neu anfragen
+    const no = tg(33);
+    await requestSiteAccess(c, no);
+    await decideSiteAccess(c, no.id, false);
+    assert.equal(await requestSiteAccess(c, no), 'created');
+  }));
+
 test('Zugangsanfragen: eine pro Tag, Nachtrag, Entscheidung nur einmal, Ablehnung sperrt', { skip }, () =>
   inRollback(async (c) => {
     const who = tg(20, 'neugierig');
@@ -178,4 +212,71 @@ test('/anfragen: offene Zugangs-, Freischaltungs-Anfragen und Nachrichten; erled
     assert.equal(o.access.length, base.access.length);
     assert.equal(o.unlock.length, base.unlock.length);
     assert.equal(o.messages.length, base.messages.length);
+  }));
+
+test('Besucher: nur geschaut, Anleitung, Code eingelöst, Löschfrist', { skip }, () =>
+  inRollback(async (c) => {
+    const admin = tg(50).id;
+    await recordVisit(c, tg(50)); // Admin wird ausgeblendet
+    await recordVisit(c, tg(51), 'FALSCH');
+    await recordVisit(c, tg(51)); // innerhalb von 10 Minuten: kein neuer Besuch
+    await recordGuide(c, tg(51));
+    let o = await visitorOverview(c, admin, 1000);
+    const v = o.lookers.find((x) => x.telegramUserId === tg(51).id)!;
+    assert.equal(v.visits, 1);
+    assert.equal(v.guideCount, 1);
+    assert.equal(v.startCode, 'FALSCH');
+    assert.equal(o.lookers.some((x) => x.telegramUserId === admin), false);
+
+    // Code einlösen: aus "nur geschaut" wird ein Nutzer
+    const invite = await createInvite(c, { note: 'Lisa' });
+    const r = await redeemInvite(c, invite.code, tg(51));
+    assert.ok(r.ok);
+    o = await visitorOverview(c, admin, 1000);
+    assert.equal(o.lookers.some((x) => x.telegramUserId === tg(51).id), false);
+    assert.equal(o.redeemed.find((i) => i.code === invite.code)?.who, 'Test 51 @user51');
+    assert.ok(o.customers.find((x) => x.id === r.customer.id)?.lastSeenAt);
+
+    // Alte Besucher ohne Konto werden gelöscht, Nutzer nicht
+    await recordVisit(c, tg(52));
+    await c.query(`UPDATE core.visitors SET last_seen_at = now() - interval '100 days' WHERE telegram_user_id = ANY($1)`, [[tg(51).id, tg(52).id]]);
+    await pruneVisitors(c);
+    const left = await c.query('SELECT telegram_user_id FROM core.visitors WHERE telegram_user_id = ANY($1)', [[tg(51).id, tg(52).id]]);
+    assert.deepEqual(left.rows.map((x) => Number(x.telegram_user_id)), [tg(51).id]);
+
+    // Konto löschen entfernt auch den Besuchereintrag
+    await deleteCustomer(c, r.customer.id);
+    assert.equal((await c.query('SELECT 1 FROM core.visitors WHERE telegram_user_id = $1', [tg(51).id])).rowCount, 0);
+  }));
+
+test('Konto ohne Einladung (Telegram = Spam-Schutz) und Stand der Extras', { skip }, () =>
+  inRollback(async (c) => {
+    const cust = await ensureCustomer(c, tg(77));
+    assert.equal((await ensureCustomer(c, tg(77))).id, cust.id, 'zweimal aktivieren = dasselbe Konto');
+    let [u] = await unlockStates(c, cust.id);
+    assert.deepEqual([u!.on, u!.pendingSince, u!.retryAt], [false, null, null]);
+    assert.equal(await requestUnlock(c, cust.id, 'instagram_api'), 'created');
+    [u] = await unlockStates(c, cust.id);
+    assert.ok(u!.pendingSince, 'angefragt');
+    await decideUnlock(c, cust.id, 'instagram_api', false);
+    [u] = await unlockStates(c, cust.id);
+    assert.equal(u!.pendingSince, null);
+    assert.ok(u!.retryAt && u!.retryAt > new Date(), 'nach Ablehnung 7 Tage Pause');
+    await c.query(`UPDATE core.unlock_requests SET decided_at = now() - interval '8 days' WHERE customer_id = $1`, [cust.id]);
+    assert.equal(await requestUnlock(c, cust.id, 'instagram_api'), 'created');
+    await decideUnlock(c, cust.id, 'instagram_api', true);
+    [u] = await unlockStates(c, cust.id);
+    assert.deepEqual([u!.on, u!.pendingSince], [true, null]);
+  }));
+
+test('Bot-Nachricht schreibt den Kunden nur bei geändertem Namen', { skip }, () =>
+  inRollback(async (c) => {
+    const cust = await ensureCustomer(c, tg(78));
+    // ctid = Ort der Zeile; jedes UPDATE legt eine neue Version an einem neuen Ort an
+    const xmin = async () => (await c.query('SELECT ctid::text AS x FROM core.customers WHERE id = $1', [cust.id])).rows[0].x;
+    const before = await xmin();
+    assert.equal((await touchCustomer(c, tg(78)))?.id, cust.id);
+    assert.equal(await xmin(), before, 'gleicher Name: nichts geschrieben');
+    assert.equal((await touchCustomer(c, tg(78, 'neu78')))?.telegram_username, 'neu78');
+    assert.notEqual(await xmin(), before);
   }));

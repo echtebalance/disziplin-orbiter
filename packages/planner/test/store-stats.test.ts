@@ -5,8 +5,9 @@ import type pg from 'pg';
 import { getPool, closePool } from '@echte-balance/db';
 import {
   ensurePlanner, listHabits, findHabit, record, createHabit, updateHabit, deleteLogs, getHabit,
-  saveWeekFree, updateSettings, workPaused, getSettings, VACATION_OPEN,
+  saveWeekFree, updateSettings, workPaused, getSettings, VACATION_OPEN, pausedDays, addVacationDay,
 } from '../src/store.ts';
+import { nowIn, addDays } from '../src/time.ts';
 import { computeStats } from '../src/stats.ts';
 
 const skip = !process.env.DATABASE_URL && 'DATABASE_URL fehlt';
@@ -97,6 +98,20 @@ test('Arbeit pausiert an freien Tagen und im Urlaub', { skip }, () =>
     assert.equal(await workPaused(c, cid, s, '2026-11-19'), true);
   }));
 
+test('Urlaub an: frühere Tage zählen nur, wenn sie eingetragen sind (nicht der ganze Monat)', { skip }, () =>
+  withCustomer(async (c, cid) => {
+    await ensurePlanner(c, cid);
+    await updateSettings(c, cid, { free_days: [], vacation_until: VACATION_OPEN });
+    const s = await getSettings(c, cid);
+    const today = nowIn('Europe/Vienna').day;
+    await addVacationDay(c, cid, addDays(today, -1)); // gestern schon im Urlaub (trägt der Bot ein)
+    const p = await pausedDays(c, cid, s, addDays(today, -5), addDays(today, 2));
+    assert.equal(p.has(addDays(today, -5)), false, 'vor dem Urlaub kein Urlaub');
+    assert.equal(p.has(addDays(today, -1)), true, 'eingetragen');
+    assert.equal(p.has(today), true, 'heute laut Einstellung');
+    assert.equal(p.has(addDays(today, 2)), true, 'später laut Einstellung');
+  }));
+
 test('Über 100 % wird angezeigt, zählt in der Gesamtquote aber nur bis 100 %', { skip }, () =>
   withCustomer(async (c, cid) => {
     await ensurePlanner(c, cid);
@@ -108,6 +123,45 @@ test('Über 100 % wird angezeigt, zählt in der Gesamtquote aber nur bis 100 %',
     const r = await computeStats(c, cid, '2026-11-16', '2026-11-16', '2026-11-16');
     assert.deepEqual(r.rows.map((x) => x.pct), [200, 0]);
     assert.equal(r.pct, 50, '200 % gleicht 0 % nicht aus');
+  }));
+
+test('Zielzeit: eigenes 100 %, leer = Mindestzeit, Wochensoll hat Vorrang', { skip }, () =>
+  withCustomer(async (c, cid) => {
+    await ensurePlanner(c, cid);
+    await c.query('DELETE FROM planner.habits WHERE customer_id = $1', [cid]);
+    const h = await createHabit(c, cid, { key: 'side', label: 'Side', min: 240, max: 480, category: 'hustle' });
+    await record(c, h.id, '2026-11-16', 'done', 240); // 4 Std
+    await record(c, h.id, '2026-11-17', 'done', 360); // 6 Std
+    await record(c, h.id, '2026-11-18', 'done', 480); // 8 Std
+    const pct = async (day: string) => (await computeStats(c, cid, day, day, day)).rows[0]!.pct;
+    assert.equal(await pct('2026-11-16'), 100, 'ohne Ziel: Mindestzeit 4 Std = 100 %');
+    await updateHabit(c, cid, h.id, { goal_min: 360 });
+    assert.equal((await getHabit(c, cid, h.id))!.goal_min, 360);
+    assert.equal(await pct('2026-11-16'), 67);
+    assert.equal(await pct('2026-11-17'), 100);
+    assert.equal(await pct('2026-11-18'), 133);
+    const day = await computeStats(c, cid, '2026-11-18', '2026-11-18', '2026-11-18');
+    assert.equal(day.pct, 100, 'in der Gesamtquote höchstens 100 %');
+    assert.equal(day.rows[0]!.goalMin, 360);
+    await updateHabit(c, cid, h.id, { weekly_goal_min: 7 * 480 });
+    assert.equal(await pct('2026-11-18'), 100, 'Wochensoll 8 Std am Tag hat Vorrang');
+    await updateHabit(c, cid, h.id, { weekly_goal_min: null, goal_min: null });
+    assert.equal(await pct('2026-11-17'), 150, 'Ziel aus: wieder Mindestzeit');
+  }));
+
+test('Training mit Zielzeit: Zeit zählt vor Sätzen, nur Sätze wie bisher', { skip }, () =>
+  withCustomer(async (c, cid) => {
+    await ensurePlanner(c, cid);
+    const tr = (await findHabit(c, cid, 'training'))!;
+    await updateHabit(c, cid, tr.id, { min_min: 60, max_min: 120, goal_min: 90, days: [1, 2, 3] });
+    await record(c, tr.id, '2026-11-16', 'done', 60); // Mo 1 Std mit Sätzen
+    await record(c, tr.id, '2026-11-17', 'done', 120); // Di 2 Std
+    const exercisesByDay = new Map([['2026-11-16', { done: 5, planned: 5 }], ['2026-11-18', { done: 3, planned: 4 }]]); // Mi nur Sätze
+    const opts = { exercisesByDay, cardioByDay: new Map<string, number>() };
+    const trPct = async (day: string) => (await computeStats(c, cid, day, day, day, opts)).rows.find((x) => x.habit.id === tr.id)!.pct;
+    assert.equal(await trPct('2026-11-16'), 67, '1 von 1,5 Std, obwohl alle Sätze geschafft');
+    assert.equal(await trPct('2026-11-17'), 133);
+    assert.equal(await trPct('2026-11-18'), 75, 'ohne Zeit: Anteil der Übungen');
   }));
 
 test('Wochensoll: auf Arbeitstage verteilt, freie Tage zählen nicht', { skip }, () =>
@@ -160,4 +214,19 @@ test('Zurücksetzen löscht nur eigene Einträge des Tages', { skip }, () =>
     assert.equal(await deleteLogs(c, cid, '2026-11-18', a!.id), 1);
     assert.equal(await deleteLogs(c, cid, '2026-11-18'), 1);
     assert.equal(await deleteLogs(c, cid, '2026-11-17'), 1);
+  }));
+
+test('Statistik: Habit mit Pause an freien Tagen zählt dort nicht, mit „läuft“ schon', { skip }, () =>
+  withCustomer(async (c, cid) => {
+    await ensurePlanner(c, cid);
+    const hustle = (await findHabit(c, cid, 'sidehustle'))!;
+    const lesen = (await findHabit(c, cid, 'lesen'))!;
+    await record(c, lesen.id, '2026-11-14', 'done', 15); // Startpunkt der Wertung
+    const opts = { pausedDay: (d: string) => d === '2026-11-15' };
+    const planned = async (id: number) =>
+      (await computeStats(c, cid, '2026-11-15', '2026-11-15', '2026-11-16', opts)).rows.find((x) => x.habit.id === id)?.planned ?? 0;
+    assert.equal(await planned(hustle.id), 1, 'Vorgabe: läuft');
+    await updateHabit(c, cid, hustle.id, { on_free_days: false });
+    assert.equal(await planned(hustle.id), 0, 'Pause am freien Tag');
+    assert.equal(await planned(lesen.id), 1);
   }));

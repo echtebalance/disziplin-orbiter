@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@echte-balance/website": "*",
     "@echte-balance/core": "*",
     "@echte-balance/db": "*",
     "@echte-balance/instagram": "*",

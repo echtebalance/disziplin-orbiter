@@ -187,17 +187,17 @@ test('Token aus „Token generieren“ (Dashboard): /me ist das Instagram-Konto,
 });
 
 test('Konto direkt per ID: Facebook-Server, sonst Instagram-Server', async () => {
-  const fb = fakeFetch({ '/17841400000000123': (u) => (u.host === 'graph.facebook.com' ? { id: '17841400000000123', username: 'echte_balance' } : {}) });
-  assert.deepEqual(await createMetaClient(FB, fb.fn).account('17841400000000123'), {
-    userId: '17841400000000123', username: 'echte_balance', accountType: 'BUSINESS',
+  const fb = fakeFetch({ '/17841477438652665': (u) => (u.host === 'graph.facebook.com' ? { id: '17841477438652665', username: 'echte_balance' } : {}) });
+  assert.deepEqual(await createMetaClient(FB, fb.fn).account('17841477438652665'), {
+    userId: '17841477438652665', username: 'echte_balance', accountType: 'BUSINESS',
   });
   const ig = fakeFetch({
-    '/17841400000000123': (u) =>
+    '/17841477438652665': (u) =>
       u.host === 'graph.facebook.com'
         ? { error: { message: 'Unsupported get request', code: 100 } }
-        : { id: '17841400000000123', username: 'echte_balance' },
+        : { id: '17841477438652665', username: 'echte_balance' },
   });
-  assert.equal((await createMetaClient(FB, ig.fn).account('17841400000000123')).kind, 'instagram');
+  assert.equal((await createMetaClient(FB, ig.fn).account('17841477438652665')).kind, 'instagram');
   const none = fakeFetch({ '/1784': () => ({ error: { message: 'Unsupported get request', code: 100 } }) });
   await assert.rejects(createMetaClient(FB, none.fn).account('1784'), /Unsupported get request/);
 });
@@ -230,7 +230,7 @@ test('Protokoll: jede Anfrage ohne Token und IDs, mit Metas Auslastung', async (
     });
   }) as unknown as FetchFn;
   const client = createMetaClient(FB, fn, 'facebook', (i) => calls.push(i));
-  await client.media('17841400000000123');
+  await client.media('17841477438652665');
   await assert.rejects(client.comments('17999999999999999'));
   assert.deepEqual(calls, [
     { endpoint: 'media', ok: true, error: null, usagePct: 12 },
@@ -243,7 +243,7 @@ test('Auslastungs-Header lesen', () => {
   assert.equal(usageFromHeaders(new Headers({ 'x-app-usage': '{"call_count":7,"total_time":25,"total_cputime":3}' })), 25);
   assert.equal(usageFromHeaders(new Headers()), null);
   assert.equal(endpointLabel(new URL('https://graph.facebook.com/v26.0/me/accounts')), 'me/accounts');
-  assert.equal(endpointLabel(new URL('https://graph.facebook.com/v26.0/17841400000000123')), 'objekt');
+  assert.equal(endpointLabel(new URL('https://graph.facebook.com/v26.0/17841477438652665')), 'objekt');
 });
 
 test('reine Emoji-Kommentare erkennen', () => {

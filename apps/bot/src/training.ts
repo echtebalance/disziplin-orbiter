@@ -4,25 +4,31 @@ import { Composer, InlineKeyboard } from 'grammy';
 import { getPool } from '@echte-balance/db';
 import { addDays, dd, DAY_NAMES, dowOf, fmtDur, norm, nowIn, parseMinutes, parseTime } from '@echte-balance/planner/time';
 import { copyPlan, exerciseProgress, importPlan, planAsText } from '@echte-balance/training/store';
+import { EXERCISES, GROUP_LABEL, exerciseText, findExercise, getExercise as catalogExercise, normName, type Group } from '@echte-balance/training/exercise-catalog';
 import { findCustomer } from '@echte-balance/core/customers';
 import {
   formatPlanText, formatTargets, parsePlanText, PlanTextError, PLAN_TEMPLATE, type PlanText, type TargetSet,
 } from '@echte-balance/training/plan-text';
 import { withTransaction } from '@echte-balance/db';
 import { InputFile } from 'grammy';
-import { config } from './config.ts';
+import { config, linkFor } from './config.ts';
 import { texts } from './texts.ts';
-import { ensurePlanner, findHabit, record } from '@echte-balance/planner/store';
+import { ensurePlanner, findHabit, goalOf } from '@echte-balance/planner/store';
 import {
-  cycleInfo, ddmm, fmtKg, fmtRows, fmtSet, fmtW, parseKg, parseSets, volume, type SetRow,
+  cycleInfo, ddmm, fmtKg, fmtRows, fmtSet, fmtW, parseKg, parseSets, type SetRow,
 } from '@echte-balance/training/parse';
 import {
   addCardio, addExercise, bodyKg, cardioDayTotal, createPlan, dayLabel, deleteCardio, deletePlan, deleteExercise,
-  deleteSet, ensureTraining, exercises, findPlan, getCardio, getExercise, getPlan, getState, history, insertSets,
-  lastSets, listPlans, moveExercise, recentBodyWeights, recentCardio, renameDay, saveBodyWeight, saveSession,
-  todayInfo, toggleBodyweight, updateState, type Plan, type Session, type TrainingState,
+  ensureTraining, exercises, findPlan, getCardio, getExercise, getPlan, getState, history,
+  lastSets, listPlans, moveExercise, recentBodyWeights, recentCardio, renameDay, saveBodyWeight,
+  todayInfo, toggleBodyweight, toggleLinkNext, updateState, type Plan, type Session, type TrainingState,
 } from '@echte-balance/training/store';
 import { esc, type BotContext } from './context.ts';
+import {
+  addRows, advance as advanceSession, beginSession as startSession, durationChoices, finish as finishSession, goTo, groupOf, lastFor,
+  nextInGroup, powerNext, saveDuration, setCount, setLink, setPowerAuto, singleSets, targetRows, undoLast,
+} from '@echte-balance/training/session';
+import { bumpKg, bumpReps, suggestSet, type OneSet } from '@echte-balance/training/suggest';
 
 export const training = new Composer<BotContext>();
 
@@ -32,6 +38,25 @@ const replier = (ctx: BotContext): Send => (text, kb) => ctx.reply(text, { ...ht
 const clearKb = (ctx: BotContext) => ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [] } }).catch(() => {});
 const args = (ctx: BotContext) => String(ctx.match ?? '').trim().split(/\s+/).filter(Boolean);
 const DURATIONS = [20, 30, 45, 60, 90];
+
+/** Trainingsseite als Telegram-App (gleiche Adresse wie der Chat, Pfad /training). Telegram verlangt https. */
+const APP_URL = (() => {
+  try {
+    const u = new URL('/training', config.chatUrl);
+    return u.protocol === 'https:' ? u.toString() : '';
+  } catch { return ''; }
+})();
+/** Knopf „💪 In der App öffnen“ (nur wenn die Adresse passt) */
+const appButton = (kb: InlineKeyboard) => (APP_URL ? kb.webApp('💪 In der App öffnen', APP_URL).row() : kb);
+
+/** Vorschlag für den nächsten Satz der Übung i (wie auf der Seite) */
+async function nextSet(cid: number, s: Session, i: number): Promise<OneSet | null> {
+  const ex = s.ex[i]!;
+  const last = singleSets(await lastSets(getPool(), cid, ex.name, s.day, s.planId));
+  return suggestSet(last, singleSets(s.log[i]), singleSets(targetRows(ex.target, ex.bw)));
+}
+/** Gewicht auf dem Knopf: bei Körpergewichtsübungen das Zusatzgewicht */
+const kgLabel = (w: number, bw: boolean) => (bw ? (w ? `+${fmtKg(w)} kg` : 'ohne Gewicht') : `${fmtKg(w)} kg`);
 const uebungen = (n: number) => `${n} ${n === 1 ? 'Übung' : 'Übungen'}`;
 
 async function ctxInfo(ctx: BotContext) {
@@ -98,50 +123,67 @@ async function promptText(cid: number, s: Session): Promise<string> {
   const cur = s.log[s.i] ?? [];
   const nr = cur.reduce((a, r) => a + r.sets, 0);
   const kg = ex.bw ? await bodyKg(getPool(), cid, s.day) : 0;
+  const g = groupOf(s, s.i);
+  const power = g.length > 1
+    ? `🔗 Power-Satz: ${g.map((k) => (k === s.i ? `<b>${esc(s.ex[k]!.name)}</b>` : esc(s.ex[k]!.name))).join(' ⇄ ')}\n`
+    : '';
   return (
-    `🏋️ <b>${esc(plan ? await dayLabel(getPool(), plan, s.dayIdx) : 'Training')}</b> · Übung ${s.i + 1}/${s.ex.length}\n<b>${esc(ex.name)}</b>\n` +
+    `🏋️ <b>${esc(plan ? await dayLabel(getPool(), plan, s.dayIdx) : 'Training')}</b> · Übung ${s.i + 1}/${s.ex.length}\n<b>${esc(ex.name)}</b>\n` + power +
     (ex.bw ? `🧍 Körpergewichtsübung: nur das <i>Zusatzgewicht</i> eintragen (0 = ohne)\n${kg ? '' : '⚠️ Noch kein Körpergewicht: /gewicht 82,5\n'}` : '') +
     (ex.target?.length ? `📋 Vorgabe: ${esc(formatTargets(ex.target, ex.bw))}\n` : '') +
     (last.length ? `Letztes Mal (${ddmm(last[0]!.day)}): ${fmtRows(last)}\n` : '') +
     (cur.length ? `Heute bisher: ${fmtRows(cur)}\n` : '') +
-    `\n➡️ Satz ${nr + 1}: einfach <code>75x8</code> schicken (Gewicht x Wdh.)\n` +
+    ((await nextSet(cid, s, s.i))
+      ? `\n➡️ Satz ${nr + 1}: Knopf ✅ tippen (mit ± anpassen) oder <code>75x8</code> schicken\n`
+      : `\n➡️ Satz ${nr + 1}: einfach <code>75x8</code> schicken (Gewicht x Wdh.)\n`) +
     'Mehrere auf einmal: <code>75x8, 80x8</code> oder <code>60 8 3</code>\n' +
-    'Power-Sätze: mit den Pfeilen oder 🔀 zwischen den Übungen wechseln.'
+    (g.length > 1 ? 'Mit ⇄ wechselst du im Power-Satz.' : 'Power-Satz: 🔗 verbindet mit der nächsten Übung, 🔀 wechselt frei.')
   );
 }
 
-/**
- * Vorgabe als eintragbare Sätze; null, wenn nicht eindeutig (kein Gewicht, Sekunden).
- * Wiederholungsbereich "8-12" → untere Grenze.
- */
-function targetRows(target: TargetSet[] | null | undefined, bodyweight = false): SetRow[] | null {
-  if (!target?.length) return null;
-  const rows: SetRow[] = [];
-  for (const t of target) {
-    const reps = parseInt(t.reps, 10);
-    const weight = t.weight ?? (bodyweight ? 0 : null); // KG-Übung ohne Angabe = ohne Zusatzgewicht
-    if (weight === null || /s$/.test(t.reps) || !Number.isFinite(reps)) return null;
-    const last = rows.at(-1);
-    if (last && last.weight === weight && last.reps === reps) last.sets++;
-    else rows.push({ weight, reps, sets: 1 });
-  }
-  return rows;
-}
-
-async function promptKb(cid: number, s: Session): Promise<InlineKeyboard> {
+/** Knöpfe unter der Übung. pick = mit ± geänderter Vorschlag (sonst der normale) */
+async function promptKb(cid: number, s: Session, pick?: OneSet): Promise<InlineKeyboard> {
   const i = s.i;
   const kb = new InlineKeyboard();
   const logged = (s.log[i] ?? []).length > 0;
-  if (!logged && (await lastSets(getPool(), cid, s.ex[i]!.name, s.day, s.planId)).length) kb.text('🔁 Wie letztes Mal', `tr:same:${i}`).row();
+  // Nächster Satz mit einem Tipp; ± ändert nur den Knopf. Satznummer im Knopf: alter Knopf trägt nicht doppelt ein
+  const sug = pick ?? (await nextSet(cid, s, i));
+  if (sug) {
+    const no = setCount(s, i) + 1;
+    const { weight: w, reps: r } = sug;
+    const bw = s.ex[i]!.bw;
+    const cb = (kind: string, ww: number, rr: number) => `tr:${kind}:${i}:${no}:${ww}:${rr}`;
+    kb.text(`✅ Satz ${no}: ${kgLabel(w, bw)} × ${r}`, cb('ns', w, r)).row();
+    kb.text('−2,5 kg', cb('adj', bumpKg(w, -2.5), r)).text('+2,5 kg', cb('adj', bumpKg(w, 2.5), r))
+      .text('−1 Wdh.', cb('adj', w, bumpReps(r, -1))).text('+1 Wdh.', cb('adj', w, bumpReps(r, 1))).row();
+  }
+  appButton(kb);
+  if (!logged && (await lastSets(getPool(), cid, s.ex[i]!.name, s.day, s.planId)).length) kb.text('🔁 Alle wie letztes Mal', `tr:same:${i}`).row();
   if (!logged && targetRows(s.ex[i]!.target, s.ex[i]!.bw)) kb.text('📋 Wie Vorgabe', `tr:tgt:${i}`).row();
   const n = s.ex.length;
-  if (n > 1) {
+  const g = groupOf(s, i);
+  if (g.length > 1) {
+    // Power-Satz: Umschalter zur nächsten Übung im Satz und Automatik
+    const other = nextInGroup(s, i) ?? g[(g.indexOf(i) + 1) % g.length]!;
+    kb.text(`⇄ zu ${s.ex[other]!.name}`.slice(0, 32), `tr:go:${other}`).row();
+    const auto = (await getState(getPool(), cid)).power_auto;
+    kb.text(auto ? '✅ Automatisch wechseln' : '☐ Automatisch wechseln', 'tr:pa').text('✂️ Lösen', 'tr:lk0').row();
+  } else if (n > 1) {
     const pv = (i + n - 1) % n, nx = (i + 1) % n;
     if (n > 2) kb.text(`⬅️ ${s.ex[pv]!.name}`.slice(0, 24), `tr:go:${pv}`);
     kb.text(`${s.ex[nx]!.name} ➡️`.slice(0, 24), `tr:go:${nx}`).row();
+    if (i < n - 1) kb.text('🔗 Mit nächster verbinden', 'tr:lk1');
     kb.text('🔀 Auswahl', `tr:sw:${i}`).row();
   }
   if (logged) kb.text('↩️ Letzten Satz löschen', `tr:undo:${i}`).row();
+  const how = findExercise(s.ex[i]!.name);
+  if (how) kb.text('ℹ️ Wie geht das?', `tr:how:${how.key}`).row();
+  if (g.length > 1) {
+    const any = g.some((k) => (s.log[k] ?? []).length);
+    kb.text(any ? '✅ Power-Satz fertig' : '⏭ Power-Satz überspringen', `tr:skipg:${i}`).row();
+    if (logged) kb.text('✅ Nur diese Übung fertig', `tr:skip:${i}`).row();
+    return kb.text('🏁 Beenden', 'tr:end');
+  }
   return kb.text(logged ? '✅ Übung fertig' : '⏭ Überspringen', `tr:skip:${i}`).text('🏁 Beenden', 'tr:end');
 }
 
@@ -149,49 +191,28 @@ const sendPrompt = async (cid: number, s: Session, send: Send, intro = '') =>
   send(intro + (await promptText(cid, s)), await promptKb(cid, s));
 
 async function finishPrompt(cid: number, s: Session, send: Send) {
-  s.finished = true;
-  await saveSession(getPool(), cid, s);
-  const h = await findHabit(getPool(), cid, 'training');
-  const min = h?.min_min ?? 45, max = h?.max_min ?? 120;
-  const mid = Math.round((min + max) / 2 / 5) * 5;
+  await finishSession(getPool(), cid, s);
   const kb = new InlineKeyboard();
-  [...new Set([min, mid, max])].forEach((v) => kb.text(fmtDur(v), `tr:d:${v}`));
+  (await durationChoices(getPool(), cid)).forEach((v) => kb.text(fmtDur(v), `tr:d:${v}`));
   const n = Object.keys(s.log).length;
   await send(`🎉 <b>Training fertig!</b> ${uebungen(n)} · Volumen ${Math.round(s.vol)} kg\nWie lange hat es gedauert? (oder /log training 75)`, kb);
 }
 
-/** Nächste nicht abgeschlossene Übung nach i, sonst null */
-const nextOpen = (s: Session, i: number) => {
-  for (let k = 1; k < s.ex.length; k++) {
-    const j = (i + k) % s.ex.length;
-    if (!s.done.includes(j)) return j;
-  }
-  return null;
-};
-
-async function advance(cid: number, s: Session, send: Send) {
-  if (!s.done.includes(s.i)) s.done.push(s.i);
-  const nxt = nextOpen(s, s.i);
-  if (nxt === null) return finishPrompt(cid, s, send);
-  s.i = nxt;
-  await saveSession(getPool(), cid, s);
+// Ablauf (nächste Übung, Sätze, Ende) steckt in @echte-balance/training/session, die Homepage nutzt denselben.
+async function advance(cid: number, s: Session, send: Send, group = false) {
+  if (await advanceSession(getPool(), cid, s, group)) return finishPrompt(cid, s, send);
   await sendPrompt(cid, s, send);
 }
 
 export async function beginSession(cid: number, plan: Plan, dayIdx: number, day: string, send: Send, intro = '') {
-  const ex = await exercises(getPool(), plan.id, dayIdx);
-  if (!ex.length) {
+  const s = await startSession(getPool(), cid, plan, dayIdx, day);
+  if (!s) {
     await send(
       `${intro}🏋️ <b>${esc(await dayLabel(getPool(), plan, dayIdx))}</b>: im Plan sind noch keine Übungen.\n` +
         `Hinzufügen: /plan add ${dayIdx + 1} Bankdrücken`,
     );
     return;
   }
-  const s: Session = {
-    day, planId: plan.id, dayIdx, ex: ex.map((e) => ({ name: e.name, bw: e.bodyweight, target: e.target })),
-    i: 0, vol: 0, done: [], log: {}, ts: Math.floor(Date.now() / 1000), finished: false,
-  };
-  await saveSession(getPool(), cid, s);
   await sendPrompt(cid, s, send, intro);
 }
 
@@ -204,14 +225,13 @@ export async function startTrainingIfDue(cid: number, day: string, send: Send): 
   return true;
 }
 
-async function saveRows(cid: number, s: Session, rows: SetRow[]) {
-  const ex = s.ex[s.i]!;
-  const saved = await insertSets(getPool(), cid, s, ex.name, rows);
-  (s.log[s.i] ??= []).push(...saved);
-  s.vol += volume(rows, ex.bw ? await bodyKg(getPool(), cid, s.day) : 0);
-}
+const saveRows = (cid: number, s: Session, rows: SetRow[]) => addRows(getPool(), cid, s, rows);
 
 // ---------- Anzeige: Plan & Status ----------
+
+/** Übungszeile in der Planansicht; 🔗 = Power-Satz mit der nächsten */
+const exLine = (e: { name: string; bodyweight: boolean; target: TargetSet[] | null; link_next: boolean }, i: number) =>
+  `${i + 1}. ${esc(e.name)}${e.bodyweight ? ' 🧍' : ''}${e.target?.length ? ` · <i>${esc(formatTargets(e.target, e.bodyweight))}</i>` : ''}${e.link_next ? ' 🔗' : ''}`;
 
 async function renderPlan(cid: number, plan: Plan) {
   const kb = new InlineKeyboard();
@@ -220,12 +240,12 @@ async function renderPlan(cid: number, plan: Plan) {
     const ex = await exercises(getPool(), plan.id, d);
     const label = await dayLabel(getPool(), plan, d);
     t += `\n<b>${esc(label)}</b> (${ex.length})\n` +
-      (ex.length ? ex.map((e, i) => `${i + 1}. ${esc(e.name)}${e.bodyweight ? ' 🧍' : ''}${e.target?.length ? ` · <i>${esc(formatTargets(e.target, e.bodyweight))}</i>` : ''}`).join('\n') : '<i>noch keine Übungen</i>') + '\n';
+      (ex.length ? ex.map(exLine).join('\n') : '<i>noch keine Übungen</i>') + '\n';
     kb.text(`📂 ${label}`.slice(0, 30), `tr:pd:${plan.id}:${d}`).row();
   }
   const others = (await listPlans(getPool(), cid)).filter((p) => p.id !== plan.id);
   t += `\nTag öffnen (sortieren, löschen, KG): Button oder /plan tag 1\n` +
-    `Hinzufügen: /plan add 1 Bankdrücken · Tag benennen: /plan tag 1 Push\n` +
+    `Hinzufügen: /plan add 1 Kniebeugen · Tag benennen: /plan tag 1 Beine/Rücken/Bauch\n` +
     (others.length ? `Andere Pläne: ${others.map((p) => `/plan ${esc(norm(p.name).slice(0, 12))}`).join(' · ')}\n` : '') +
     `Neuer Plan: /plan neu Name Trainingstage Pausentage`;
   return { t, kb };
@@ -235,20 +255,22 @@ async function renderDay(cid: number, plan: Plan, d: number) {
   const ex = await exercises(getPool(), plan.id, d);
   const kb = new InlineKeyboard();
   let t = `🗂 <b>${esc(await dayLabel(getPool(), plan, d))}</b> · ${esc(plan.name)}\n\n` +
-    (ex.length ? ex.map((e, i) => `${i + 1}. ${esc(e.name)}${e.bodyweight ? ' 🧍' : ''}${e.target?.length ? ` · <i>${esc(formatTargets(e.target, e.bodyweight))}</i>` : ''}`).join('\n') : '<i>noch keine Übungen</i>');
+    (ex.length ? ex.map(exLine).join('\n') : '<i>noch keine Übungen</i>');
   ex.forEach((e, i) => {
     const up = i > 0, down = i < ex.length - 1;
     kb.text(up ? `${i + 1} ⬆️` : `${i + 1} ▫️`, up ? `tr:mv:${e.id}:u` : 'tr:nop')
       .text(down ? `${i + 1} ⬇️` : `${i + 1} ▫️`, down ? `tr:mv:${e.id}:d` : 'tr:nop')
       .text(e.bodyweight ? '✅ KG' : '☐ KG', `tr:bd:${e.id}`)
-      .text(`🗑 ${i + 1}`, `tr:xd:${e.id}`).row();
+      .text(`🗑 ${i + 1}`, `tr:xd:${e.id}`);
+    if (down) kb.text(e.link_next ? `🔗 ${i + 1}+${i + 2}` : `⛓ ${i + 1}+${i + 2}`, `tr:lk:${e.id}`);
+    kb.row();
   });
   if (plan.train_days > 1) {
     for (let k = 0; k < plan.train_days; k++) kb.text(`${k === d ? '▶️ ' : ''}Tag ${k + 1}`, `tr:pd:${plan.id}:${k}`);
     kb.row();
   }
   kb.text('📋 Übersicht', `tr:pv:${plan.id}`);
-  t += `\n\n⬆️/⬇️ verschiebt die Übung, KG = Körpergewichtsübung, 🗑 entfernt sie.\nHinzufügen: /plan add ${d + 1} Bankdrücken`;
+  t += `\n\n⬆️/⬇️ verschiebt die Übung, KG = Körpergewichtsübung, 🗑 entfernt sie.\n⛓ verbindet sie mit der nächsten zum Power-Satz (🔗 = verbunden, nochmal tippen löst).\nHinzufügen: /plan add ${d + 1} Bankdrücken`;
   return { t, kb };
 }
 
@@ -309,8 +331,8 @@ training.command('modus', async (ctx) => {
     const h = await findHabit(getPool(), cid, 'training');
     return ctx.reply(
       '🏃 Ausdauer-Modus: Training zählt jetzt nach <b>Zeit</b>.\n' +
-        `100 % = ${h ? fmtDur(h.min_min) : 'Mindestzeit'} pro Trainingstag. Es zählt die eingetragene Trainingszeit oder deine Ausdauer (/add Laufen 45).\n\n` +
-        'Trainingstage: /time training 17:30 mo,mi,fr\n100 % ändern: /habit dauer training 1:30 2h\n' +
+        `100 % = ${h ? fmtDur(goalOf(h)) : 'Mindestzeit'} pro Trainingstag. Es zählt die eingetragene Trainingszeit oder deine Ausdauer (/add Laufen 45).\n\n` +
+        'Trainingstage: /time training 17:30 mo,mi,fr\n100 % ändern: /habit ziel training 1h30\n' +
         'Zurück zum Plan mit Übungen: /modus split',
       html,
     );
@@ -383,7 +405,7 @@ training.command('plan', async (ctx) => {
     const nums = a.slice(1).filter((x) => /^\d+$/.test(x)).map(Number);
     const name = a.slice(1).filter((x) => !/^\d+$/.test(x)).join(' ').slice(0, 40);
     const [train, rest] = [nums[0] ?? 0, nums[1] ?? 0];
-    if (!name || train < 1 || train > 7 || rest > 7) return ctx.reply('Nutzung: /plan neu Name Trainingstage Pausentage\nz. B. /plan neu Push Pull Beine 3 1 oder /plan neu Oberkörper Unterkörper 2 1');
+    if (!name || train < 1 || train > 7 || rest > 7) return ctx.reply('Nutzung: /plan neu Name Trainingstage Pausentage\nz. B. /plan neu 3er-Split 3 1 oder /plan neu Oberkörper Unterkörper 2 1');
     if ((await listPlans(getPool(), cid)).length >= 10) return ctx.reply('Maximal 10 Pläne. Lösche zuerst einen alten: /plan löschen Name');
     const p = await createPlan(getPool(), cid, name, train, rest);
     const r = await renderPlan(cid, p);
@@ -425,11 +447,11 @@ training.command('plan', async (ctx) => {
   if (sub === 'tag') {
     const tag = parseInt(a[1] ?? '', 10);
     const name = a.slice(2).join(' ').trim().slice(0, 40);
-    if (!(tag >= 1 && tag <= plan.train_days) || !name) return ctx.reply('Nutzung: /plan tag 1 Push');
+    if (!(tag >= 1 && tag <= plan.train_days) || !name) return ctx.reply('Nutzung: /plan tag 1 Beine/Rücken/Bauch');
     await renameDay(getPool(), cid, plan.id, tag - 1, name);
     return ctx.reply(`✅ Tag ${tag} heißt jetzt: ${name}`);
   }
-  await ctx.reply('Unbekannt. /plan zeigt den Plan, /plan add 1 Bankdrücken, /plan tag 1 Push, /plan neu Name 3 1');
+  await ctx.reply('Unbekannt. /plan zeigt den Plan, /plan add 1 Kniebeugen, /plan tag 1 Beine/Rücken/Bauch, /plan neu Name 3 1');
 });
 
 training.command('training', async (ctx) => {
@@ -445,7 +467,43 @@ training.command('training', async (ctx) => {
   const kb = new InlineKeyboard();
   if (st.session && !st.session.finished && st.session.day === now.day) kb.text('▶️ Fortsetzen', 'tr:resume');
   else if (info.train) kb.text('▶️ Training starten', 'tr:start');
+  if (APP_URL) kb.row().webApp('💪 In der App öffnen', linkFor(APP_URL, ctx.from?.id));
   await ctx.reply((await statusText(cid, st, now.day)) + '\n\nAnderen Tag trotzdem starten: /training 2', { ...html, reply_markup: kb });
+});
+
+// ---------- Übungen erklärt (Bibliothek, docs/UEBUNGEN_ENTWURF.md) ----------
+
+/** Seite „Übungen“ (aus CHAT_URL: gleiche Adresse ohne /chat) */
+const exercisesUrl = (key?: string) => {
+  const base = config.chatUrl.replace(/\/chat\/?$/, '');
+  return /^https:\/\//.test(base) ? `${base}/uebungen${key ? `?u=${key}` : ''}` : null;
+};
+
+training.command('uebung', async (ctx) => {
+  const q = String(ctx.match ?? '').trim();
+  if (!q) {
+    const groups = new Map<Group, string[]>();
+    for (const e of EXERCISES) groups.set(e.group, [...(groups.get(e.group) ?? []), e.name]);
+    const url = exercisesUrl();
+    return ctx.reply(
+      '📖 <b>Übungen erklärt</b>\n\n' +
+        [...groups].map(([g, names]) => `<b>${GROUP_LABEL[g]}:</b> ${names.join(', ')}`).join('\n') +
+        '\n\nZum Beispiel: /uebung kniebeugen · /uebung plank' +
+        '\nIm Training zeigt „ℹ️ Wie geht das?“ die Erklärung zur aktuellen Übung.',
+      { ...html, reply_markup: url ? new InlineKeyboard().url('🌐 Alle Übungen auf der Seite', url) : undefined },
+    );
+  }
+  const n = normName(q);
+  const e = findExercise(q) ?? EXERCISES.find((x) => [x.name, ...x.aliases].some((a) => normName(a).includes(n))) ?? null;
+  if (!e) return ctx.reply(`Diese Übung kenne ich noch nicht: ${esc(q.slice(0, 40))}\nAlle Übungen: /uebung`);
+  const url = exercisesUrl(e.key);
+  await ctx.reply(exerciseText(e), { ...html, reply_markup: url ? new InlineKeyboard().url('🌐 Auf der Seite', url) : undefined });
+});
+
+training.callbackQuery(/^tr:how:([a-z0-9-]{1,40})$/, async (ctx) => {
+  const e = catalogExercise(ctx.match[1]!);
+  await ctx.answerCallbackQuery();
+  if (e) await ctx.reply(exerciseText(e), html);
 });
 
 training.command('verlauf', async (ctx) => {
@@ -584,6 +642,19 @@ training.callbackQuery(/^ad:u:(\d+)$/, async (ctx) => {
 
 // ---------- Freitext: Sätze während der Einheit, Antwort auf die Gewichtsabfrage ----------
 
+/** Sätze speichern und antworten (Text „75x8“ und Knopf „✅ Satz N“) */
+async function logSets(ctx: BotContext, cid: number, s: Session, rows: SetRow[], powerAuto: boolean) {
+  await saveRows(cid, s, rows);
+  const name = s.ex[s.i]!.name;
+  const nr = setCount(s, s.i);
+  const line = `✅ <b>${esc(name)}</b>: ${fmtRows(rows)} (heute ${nr} ${nr === 1 ? 'Satz' : 'Sätze'})`;
+  // Power-Satz mit Automatik: gleich die nächste Übung im Satz
+  if (powerAuto && (await powerNext(getPool(), cid, s))) return sendPrompt(cid, s, replier(ctx), `${line}\n⇄ weiter im Power-Satz\n\n`);
+  return ctx.reply(`${line}\nNächster Satz oder Button:`, {
+    ...html, reply_markup: await promptKb(cid, s),
+  });
+}
+
 training.on('message:text', async (ctx, next) => {
   if (ctx.message.text.startsWith('/')) return next();
   const { cid, now, st } = await ctxInfo(ctx);
@@ -598,13 +669,7 @@ training.on('message:text', async (ctx, next) => {
     const parsed = parseSets(ctx.message.text);
     if (!parsed) return ctx.reply('Format: Gewicht x Wiederholungen, z. B. 75x8\nMehrere Sätze: 75x8, 80x8 oder 60 8 3', { reply_markup: await promptKb(cid, s) });
     if ('error' in parsed) return ctx.reply(parsed.error);
-    await saveRows(cid, s, parsed.rows);
-    s.done = s.done.filter((k) => k !== s.i);
-    await saveSession(getPool(), cid, s);
-    const nr = s.log[s.i]!.reduce((a, r) => a + r.sets, 0);
-    return ctx.reply(`✅ <b>${esc(s.ex[s.i]!.name)}</b>: ${fmtRows(parsed.rows)} (heute ${nr} ${nr === 1 ? 'Satz' : 'Sätze'})\nNächster Satz oder Button:`, {
-      ...html, reply_markup: await promptKb(cid, s),
-    });
+    return logSets(ctx, cid, s, parsed.rows, st.power_auto);
   }
   if (st.bw_pending === now.day) {
     const kg = parseKg(ctx.message.text);
@@ -672,6 +737,17 @@ training.callbackQuery(/^tr:xd:(\d+)$/, async (ctx) => {
   await showDay(ctx, cid, ex.plan_id, ex.day_idx);
 });
 
+// Planansicht: Power-Satz mit der nächsten Übung verbinden oder lösen
+training.callbackQuery(/^tr:lk:(\d+)$/, async (ctx) => {
+  const { cid } = await ctxInfo(ctx);
+  const id = Number(ctx.match[1]);
+  const ex = await getExercise(getPool(), cid, id);
+  const on = ex ? await toggleLinkNext(getPool(), cid, id) : null;
+  if (!ex || on === null) return ctx.answerCallbackQuery({ text: 'Nicht gefunden' });
+  await ctx.answerCallbackQuery({ text: on ? '🔗 Power-Satz verbunden' : 'Verbindung gelöst' });
+  await showDay(ctx, cid, ex.plan_id, ex.day_idx);
+});
+
 training.callbackQuery(/^tr:bd:(\d+)$/, async (ctx) => {
   const { cid } = await ctxInfo(ctx);
   const ex = await getExercise(getPool(), cid, Number(ctx.match[1]));
@@ -699,15 +775,8 @@ training.callbackQuery(/^tr:undo:(\d+)$/, async (ctx) => {
   const s = st.session;
   const k = Number(ctx.match[1]);
   if (!s || !s.ex[k]) return ctx.answerCallbackQuery({ text: 'Keine laufende Einheit' });
-  const r = (s.log[k] ?? []).pop();
+  const r = await undoLast(getPool(), cid, s, k);
   if (!r) return ctx.answerCallbackQuery({ text: 'Nichts zu löschen' });
-  await deleteSet(getPool(), cid, r.id);
-  s.vol = Math.max(0, s.vol - volume([r], s.ex[k]!.bw ? await bodyKg(getPool(), cid, s.day) : 0));
-  if (!s.log[k]!.length) delete s.log[k];
-  s.finished = false;
-  s.i = k;
-  s.done = s.done.filter((x) => x !== k);
-  await saveSession(getPool(), cid, s);
   await ctx.answerCallbackQuery({ text: '↩️ Gelöscht' });
   await clearKb(ctx);
   await sendPrompt(cid, s, replier(ctx), `↩️ Gelöscht: ${esc(fmtSet(r))}\n\n`);
@@ -730,9 +799,7 @@ training.callbackQuery(/^tr:go:(\d+)$/, async (ctx) => {
   const k = Number(ctx.match[1]);
   const r = await running(ctx, k);
   if (!r) return;
-  r.s.i = k;
-  r.s.done = r.s.done.filter((x) => x !== k);
-  await saveSession(getPool(), r.cid, r.s);
+  await goTo(getPool(), r.cid, r.s, k);
   await ctx.answerCallbackQuery({ text: `🔄 ${r.s.ex[k]!.name}` });
   await clearKb(ctx);
   await sendPrompt(r.cid, r.s, replier(ctx));
@@ -752,13 +819,60 @@ training.callbackQuery(/^tr:same:(\d+)$/, async (ctx) => {
   if (!r) return;
   if (r.s.i !== Number(ctx.match[1])) return ctx.answerCallbackQuery({ text: 'Schon erledigt' });
   const ex = r.s.ex[r.s.i]!;
-  const last = await lastSets(getPool(), r.cid, ex.name, r.s.day, r.s.planId);
+  const last = await lastFor(getPool(), r.cid, r.s);
   if (!last.length) return ctx.answerCallbackQuery({ text: 'Kein letzter Wert vorhanden' });
   await saveRows(r.cid, r.s, last.map((x) => ({ weight: x.weight, reps: x.reps, sets: x.sets })));
   await ctx.answerCallbackQuery({ text: '🔁 Übernommen' });
   await clearKb(ctx);
   await ctx.reply(`✅ ${esc(ex.name)}: ${fmtRows(last)}`, html);
   await advance(r.cid, r.s, replier(ctx));
+});
+
+// Nächster Satz mit einem Tipp (ns) oder nur den Vorschlag ändern (adj): tr:ns:<übung>:<satz>:<kg>:<wdh>
+training.callbackQuery(/^tr:(ns|adj):(\d+):(\d+):(\d+(?:\.\d+)?):(\d+)$/, async (ctx) => {
+  const r = await running(ctx);
+  if (!r) return;
+  const [, kind, i, no, w, reps] = ctx.match as RegExpMatchArray;
+  const weight = Number(w), n = Number(reps);
+  if (r.s.i !== Number(i) || setCount(r.s, r.s.i) + 1 !== Number(no)) return ctx.answerCallbackQuery({ text: 'Schon erledigt' });
+  if (!(weight >= 0 && weight <= 1000 && n >= 1 && n <= 999)) return ctx.answerCallbackQuery({ text: 'Ungültiger Wert' });
+  if (kind === 'adj') {
+    await ctx.answerCallbackQuery();
+    return ctx.editMessageReplyMarkup({ reply_markup: await promptKb(r.cid, r.s, { weight, reps: n }) }).catch(() => {});
+  }
+  await ctx.answerCallbackQuery({ text: '✅ Eingetragen' });
+  await clearKb(ctx);
+  const st = await getState(getPool(), r.cid);
+  await logSets(ctx, r.cid, r.s, [{ weight, reps: n, sets: 1 }], st.power_auto);
+});
+
+training.callbackQuery(/^tr:skipg:(\d+)$/, async (ctx) => {
+  const r = await running(ctx);
+  if (!r) return;
+  if (r.s.i !== Number(ctx.match[1])) return ctx.answerCallbackQuery({ text: 'Schon erledigt' });
+  await ctx.answerCallbackQuery();
+  await clearKb(ctx);
+  await advance(r.cid, r.s, replier(ctx), true);
+});
+
+// Power-Satz nur für diese Einheit verbinden (lk1) oder lösen (lk0)
+training.callbackQuery(/^tr:lk([01])$/, async (ctx) => {
+  const r = await running(ctx);
+  if (!r) return;
+  const on = ctx.match[1] === '1';
+  if (!(await setLink(getPool(), r.cid, r.s, on))) return ctx.answerCallbackQuery({ text: 'Geht hier nicht' });
+  await ctx.answerCallbackQuery({ text: on ? '🔗 Verbunden (nur heute)' : '✂️ Gelöst (nur heute)' });
+  await clearKb(ctx);
+  await sendPrompt(r.cid, r.s, replier(ctx));
+});
+
+training.callbackQuery('tr:pa', async (ctx) => {
+  const r = await running(ctx);
+  if (!r) return;
+  const on = !(await getState(getPool(), r.cid)).power_auto;
+  await setPowerAuto(getPool(), r.cid, on);
+  await ctx.answerCallbackQuery({ text: on ? 'Wechselt nach jedem Satz automatisch' : 'Automatisch wechseln aus' });
+  await ctx.editMessageReplyMarkup({ reply_markup: await promptKb(r.cid, r.s) }).catch(() => {});
 });
 
 training.callbackQuery('tr:end', async (ctx) => {
@@ -773,9 +887,7 @@ training.callbackQuery(/^tr:d:(\d+)$/, async (ctx) => {
   const { cid, now, st } = await ctxInfo(ctx);
   const min = Math.min(Number(ctx.match[1]), 1440);
   const s = st.session;
-  const h = await findHabit(getPool(), cid, 'training');
-  if (h) await record(getPool(), h.id, s?.day ?? now.day, 'done', min);
-  await saveSession(getPool(), cid, null);
+  const h = await saveDuration(getPool(), cid, s, min, now.day);
   await ctx.answerCallbackQuery({ text: '✅ Eingetragen' });
   const summary = s ? ` · ${uebungen(Object.keys(s.log).length)} · ${Math.round(s.vol)} kg Volumen` : '';
   await ctx.editMessageText(

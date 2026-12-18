@@ -59,7 +59,24 @@ export async function takePending(db: Queryable, accountId: number) {
 
 // ---------- Import ----------
 
+/**
+ * Reihenfolge der Exporte: nach Stand (neuester Eintrag in den Listen), bei Gleichstand nach Dateidatum
+ * bzw. Upload-Zeit. So wird ein später hochgeladener älterer Export richtig einsortiert.
+ */
+// Ohne Dateidatum zählt die Upload-Zeit (später als jedes echte Exportdatum).
+export const SNAPSHOT_ORDER = 'coalesce(as_of, imported_at) DESC, coalesce(file_date, imported_at) DESC, id DESC';
+
+/**
+ * new = jetzt der aktuelle Export; older = älter als der aktuelle, nur in den Verlauf einsortiert;
+ * duplicate = genau diese Listen sind schon da, nichts gespeichert; tooOld = älter als alle behaltenen, nicht gespeichert.
+ */
+export type ImportStatus = 'new' | 'older' | 'duplicate' | 'tooOld';
+
 export interface ImportResult {
+  status: ImportStatus;
+  /** Stand dieses Exports und des aktuellen (neuester Eintrag bzw. Dateidatum) */
+  asOf: Date | null;
+  currentAsOf: Date | null;
   followers: number;
   following: number;
   hasPrevious: boolean;
@@ -85,13 +102,47 @@ export async function importSnapshot(
   accountId: number,
   followers: ExportEntry[],
   following: ExportEntry[],
+  opts: { fileDate?: Date | null } = {},
 ): Promise<ImportResult> {
   if (!followers.length) throw new ExportError('Es fehlt die Follower-Liste (followers_1.json).');
   if (!following.length) throw new ExportError('Es fehlt die Following-Liste (following.json).');
 
+  const times = [...followers, ...following].map((e) => e.followedAt?.getTime() ?? 0);
+  const newest = Math.max(...times);
+  const asOf = newest > 0 ? new Date(newest) : null;
+  // Dateidatum nur, wenn es passt: nicht in der Zukunft und nicht vor dem neuesten Eintrag
+  const fd = opts.fileDate;
+  const fileDate =
+    fd && !Number.isNaN(fd.getTime()) && fd.getTime() <= Date.now() + 86_400_000 && (!asOf || fd.getTime() >= newest - 86_400_000)
+      ? fd
+      : null;
+
+  // Genau diese Listen schon einmal importiert? Dann nichts doppelt speichern.
+  const all = (kind: ListKind, list: ExportEntry[]) => list.map(() => kind);
+  const dup = await db.query(
+    `SELECT s.id FROM instagram.snapshots s
+     WHERE s.account_id = $1 AND s.follower_count = $2 AND s.following_count = $3
+       AND NOT EXISTS (
+         SELECT 1 FROM unnest($4::text[], $5::text[]) AS x(k, u)
+         WHERE NOT EXISTS (SELECT 1 FROM instagram.snapshot_entries e WHERE e.snapshot_id = s.id AND e.kind = x.k AND e.username = x.u))
+     LIMIT 1`,
+    [
+      accountId, followers.length, following.length,
+      [...all('follower', followers), ...all('following', following)],
+      [...followers, ...following].map((e) => e.username),
+    ],
+  );
+  if (dup.rows[0]) {
+    const [cur] = await latestSnapshots(db, accountId);
+    return {
+      status: 'duplicate', asOf, currentAsOf: cur?.asOf ?? null, followers: followers.length, following: following.length,
+      hasPrevious: false, newFollowers: 0, lostFollowers: 0, stillFollowingMarked: 0,
+    };
+  }
+
   const snap = await db.query(
-    `INSERT INTO instagram.snapshots (account_id, follower_count, following_count) VALUES ($1, $2, $3) RETURNING id`,
-    [accountId, followers.length, following.length],
+    `INSERT INTO instagram.snapshots (account_id, follower_count, following_count, as_of, file_date) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+    [accountId, followers.length, following.length, asOf, fileDate],
   );
   const snapshotId = Number(snap.rows[0].id);
   await insertEntries(db, snapshotId, 'follower', followers);
@@ -103,11 +154,21 @@ export async function importSnapshot(
   // Alte Snapshots über KEEP_SNAPSHOTS hinaus löschen
   await db.query(
     `DELETE FROM instagram.snapshots WHERE account_id = $1 AND id NOT IN (
-       SELECT id FROM instagram.snapshots WHERE account_id = $1 ORDER BY id DESC LIMIT $2)`,
+       SELECT id FROM instagram.snapshots WHERE account_id = $1 ORDER BY ${SNAPSHOT_ORDER} LIMIT $2)`,
     [accountId, KEEP_SNAPSHOTS],
   );
 
+  const [cur] = await latestSnapshots(db, accountId);
+  const kept = (await db.query('SELECT 1 FROM instagram.snapshots WHERE id = $1', [snapshotId])).rowCount;
+  const status: ImportStatus = cur?.id === snapshotId ? 'new' : kept ? 'older' : 'tooOld';
   const diff = await followerDiffCounts(db, accountId);
+  if (status !== 'new') {
+    // Der aktuelle Export bleibt der aktuelle, Liste und Abhaken ändern sich nicht
+    return {
+      status, asOf, currentAsOf: cur?.asOf ?? null, followers: followers.length, following: following.length,
+      hasPrevious: diff !== null, newFollowers: diff?.newFollowers ?? 0, lostFollowers: diff?.lostFollowers ?? 0, stillFollowingMarked: 0,
+    };
+  }
   const still = await db.query(
     `SELECT count(*)::int AS n FROM instagram.cleanup c
      JOIN instagram.snapshot_entries f ON f.snapshot_id = $2 AND f.kind = 'following' AND f.username = c.username
@@ -115,6 +176,9 @@ export async function importSnapshot(
     [accountId, snapshotId],
   );
   return {
+    status,
+    asOf,
+    currentAsOf: asOf,
     followers: followers.length,
     following: following.length,
     hasPrevious: diff !== null,
@@ -129,15 +193,17 @@ export async function importSnapshot(
 export interface SnapshotInfo {
   id: number;
   importedAt: Date;
+  /** Stand: neuester Eintrag in den Listen (null = keine Zeitstempel) */
+  asOf: Date | null;
 }
 
-/** Die zwei neuesten Snapshots: [aktuell, vorher]. */
+/** Die zwei neuesten Snapshots nach Stand: [aktuell, vorher]. */
 export async function latestSnapshots(db: Queryable, accountId: number): Promise<SnapshotInfo[]> {
   const { rows } = await db.query(
-    'SELECT id, imported_at FROM instagram.snapshots WHERE account_id = $1 ORDER BY id DESC LIMIT 2',
+    `SELECT id, imported_at, as_of FROM instagram.snapshots WHERE account_id = $1 ORDER BY ${SNAPSHOT_ORDER} LIMIT 2`,
     [accountId],
   );
-  return rows.map((r) => ({ id: Number(r.id), importedAt: r.imported_at }));
+  return rows.map((r) => ({ id: Number(r.id), importedAt: r.imported_at, asOf: r.as_of }));
 }
 
 const followersOf = (param: string) =>
@@ -161,7 +227,7 @@ export async function followerChanges(db: Queryable, accountId: number, which: '
   if (!cur || !prev) return null;
   const [a, b] = which === 'lost' ? [prev.id, cur.id] : [cur.id, prev.id];
   const { rows } = await db.query(`${followersOf('$1')} EXCEPT ${followersOf('$2')} ORDER BY username`, [a, b]);
-  return { since: prev.importedAt, until: cur.importedAt, usernames: rows.map((r) => r.username as string) };
+  return { since: prev.asOf ?? prev.importedAt, until: cur.asOf ?? cur.importedAt, usernames: rows.map((r) => r.username as string) };
 }
 
 // ---------- Nicht-Follower und Entfolgen-Liste ----------
@@ -173,7 +239,16 @@ export interface NonFollower {
   commented: boolean;
 }
 
-/** Du folgst ihnen, sie dir nicht, und du hast noch nicht entschieden (entfolgt/behalten). */
+/**
+ * Gilt ein Häkchen noch? 🔒 (protect) immer. Alle anderen nur, wenn sie nach dem letzten „neu abhaken“
+ * (accounts.cleanup_since) gesetzt wurden. x = Zeile aus instagram.cleanup.
+ */
+const ACTIVE_MARK = `(x.status = 'protect' OR x.updated_at >= COALESCE(
+  (SELECT a.cleanup_since FROM instagram.accounts a WHERE a.id = x.account_id), '-infinity'::timestamptz))`;
+
+export type CleanupStatus = 'unfollowed' | 'keep' | 'protect';
+
+/** Du folgst ihnen, sie dir nicht, und du hast noch nicht entschieden (entfolgt/behalten/geschützt). */
 export async function openNonFollowers(db: Queryable, accountId: number): Promise<NonFollower[]> {
   const [cur] = await latestSnapshots(db, accountId);
   if (!cur) return [];
@@ -184,7 +259,7 @@ export async function openNonFollowers(db: Queryable, accountId: number): Promis
      WHERE f.snapshot_id = $2 AND f.kind = 'following'
        AND NOT EXISTS (SELECT 1 FROM instagram.snapshot_entries r
                        WHERE r.snapshot_id = $2 AND r.kind = 'follower' AND r.username = f.username)
-       AND NOT EXISTS (SELECT 1 FROM instagram.cleanup x WHERE x.account_id = $1 AND x.username = f.username)
+       AND NOT EXISTS (SELECT 1 FROM instagram.cleanup x WHERE x.account_id = $1 AND x.username = f.username AND ${ACTIVE_MARK})
      ORDER BY f.followed_at ASC NULLS FIRST, f.username`,
     [accountId, cur.id],
   );
@@ -200,16 +275,47 @@ export async function markCleanup(
   db: Queryable,
   accountId: number,
   username: string,
-  status: 'unfollowed' | 'keep',
+  status: CleanupStatus,
 ): Promise<void> {
   await db.query(
-    `INSERT INTO instagram.cleanup (account_id, username, status) VALUES ($1, $2, $3)
-     ON CONFLICT (account_id, username) DO UPDATE SET status = EXCLUDED.status, updated_at = now()`,
+    // clock_timestamp statt now(): genaue Reihenfolge zu „neu abhaken“, auch innerhalb einer Transaktion
+    `INSERT INTO instagram.cleanup (account_id, username, status, updated_at) VALUES ($1, $2, $3, clock_timestamp())
+     ON CONFLICT (account_id, username) DO UPDATE SET status = EXCLUDED.status, updated_at = clock_timestamp()`,
     [accountId, username, status],
   );
 }
 
-/** Ohne Namen: hebt den zuletzt geschützten Account auf. Liefert den Namen oder null. */
+/**
+ * Neu abhaken (nach einem neuen Export): alle ✅ und 🛡 von bisher gelten nicht mehr, 🔒 bleibt.
+ * Die Zeilen bleiben gespeichert (Tageszähler, Rückgängig).
+ */
+export async function restartCleanup(db: Queryable, accountId: number): Promise<void> {
+  await db.query('UPDATE instagram.accounts SET cleanup_since = clock_timestamp() WHERE id = $1', [accountId]);
+}
+
+/** Gibt es Häkchen (✅ oder 🛡), die ein Neubeginn zurücksetzen würde? */
+export async function restartableMarks(db: Queryable, accountId: number): Promise<number> {
+  const { rows } = await db.query(
+    `SELECT count(*)::int AS n FROM instagram.cleanup x WHERE x.account_id = $1 AND x.status <> 'protect' AND ${ACTIVE_MARK}`,
+    [accountId],
+  );
+  return rows[0].n;
+}
+
+/** Häkchen, die gerade gelten, neueste zuerst (für „Zuletzt abgehakt“ und „Geschützt“). */
+export async function activeMarks(
+  db: Queryable, accountId: number, opts: { status?: CleanupStatus; limit?: number } = {},
+): Promise<{ username: string; status: CleanupStatus; updatedAt: Date }[]> {
+  const { rows } = await db.query(
+    `SELECT x.username, x.status, x.updated_at FROM instagram.cleanup x
+     WHERE x.account_id = $1 AND ${ACTIVE_MARK} AND ($2::text IS NULL OR x.status = $2)
+     ORDER BY x.updated_at DESC LIMIT $3`,
+    [accountId, opts.status ?? null, opts.limit ?? 1000],
+  );
+  return rows.map((r) => ({ username: r.username, status: r.status, updatedAt: r.updated_at }));
+}
+
+/** Ohne Namen: hebt den zuletzt behaltenen oder geschützten Account auf. Liefert den Namen oder null. */
 export async function undoCleanup(db: Queryable, accountId: number, username?: string): Promise<string | null> {
   const { rows } = username
     ? await db.query('DELETE FROM instagram.cleanup WHERE account_id = $1 AND username = $2 RETURNING username', [
@@ -218,7 +324,7 @@ export async function undoCleanup(db: Queryable, accountId: number, username?: s
       ])
     : await db.query(
         `DELETE FROM instagram.cleanup WHERE account_id = $1 AND username = (
-           SELECT username FROM instagram.cleanup WHERE account_id = $1 AND status = 'keep'
+           SELECT username FROM instagram.cleanup WHERE account_id = $1 AND status IN ('keep', 'protect')
            ORDER BY updated_at DESC LIMIT 1) RETURNING username`,
         [accountId],
       );
@@ -242,22 +348,29 @@ export interface CleanupStats {
   nonFollowers: number;
   open: number;
   candidates: number;
+  /** ✅ entfolgt, insgesamt (auch vor einem Neubeginn) */
   unfollowed: number;
+  /** 🛡 diesmal behalten (nur gültige) */
   kept: number;
+  /** 🔒 für immer geschützt */
+  protected: number;
   importedAt: Date | null;
+  /** Stand des aktuellen Exports (neuester Eintrag) */
+  asOf: Date | null;
 }
 
 export async function cleanupStats(db: Queryable, accountId: number): Promise<CleanupStats> {
   const [cur] = await latestSnapshots(db, accountId);
   const counts = await db.query(
     `SELECT
-       count(*) FILTER (WHERE status = 'unfollowed')::int AS unfollowed,
-       count(*) FILTER (WHERE status = 'keep')::int AS kept
-     FROM instagram.cleanup WHERE account_id = $1`,
+       count(*) FILTER (WHERE x.status = 'unfollowed')::int AS unfollowed,
+       count(*) FILTER (WHERE x.status = 'keep' AND ${ACTIVE_MARK})::int AS kept,
+       count(*) FILTER (WHERE x.status = 'protect')::int AS protected
+     FROM instagram.cleanup x WHERE x.account_id = $1`,
     [accountId],
   );
   if (!cur) {
-    return { following: 0, followers: 0, nonFollowers: 0, open: 0, candidates: 0, importedAt: null, ...counts.rows[0] };
+    return { following: 0, followers: 0, nonFollowers: 0, open: 0, candidates: 0, importedAt: null, asOf: null, ...counts.rows[0] };
   }
   const snap = await db.query(
     `SELECT follower_count, following_count,
@@ -276,6 +389,7 @@ export async function cleanupStats(db: Queryable, accountId: number): Promise<Cl
     open: open.length,
     candidates: open.filter((n) => !n.commented).length,
     importedAt: cur.importedAt,
+    asOf: cur.asOf,
     ...counts.rows[0],
   };
 }
