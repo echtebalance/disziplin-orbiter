@@ -159,6 +159,7 @@ export const texts = {
       '/anfrage Text - Nachricht an echte BΛLΛNCΣ (z. B. Trainingsplan anfragen)',
       '/datenschutz - was gespeichert wird',
       '/loeschen - dein Konto und alle Daten löschen',
+      '💻 Offener Code: <a href="https://github.com/echtebalance/disziplin-orbiter/releases/latest">neueste Version auf GitHub</a>',
       '',
       '<b>Instagram</b>',
       '/insta - Übersicht und Anleitung zum Export',
