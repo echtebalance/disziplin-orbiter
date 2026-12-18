@@ -3,6 +3,12 @@
 Alle wichtigen Änderungen am **BΛLΛNCΣ - Orbiter**. Neueste Version oben.
 All notable changes to **BΛLΛNCΣ - Orbiter**. Newest first.
 
+## Unveröffentlicht
+
+### Geändert
+- Der Wochenbericht endet wieder wie vorher, ohne Link zu GitHub.
+- `/hilfe` zeigt neben der neuesten Version auch einen Link zum Changelog.
+
 ## [1.0.2] – 2026-12-18
 
 ### Neu

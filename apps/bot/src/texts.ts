@@ -11,8 +11,8 @@ const siteHost = () => {
 
 /** Öffentlicher Code des Bots, immer das neueste Release */
 export const RELEASE_URL = 'https://github.com/echtebalance/disziplin-orbiter/releases/latest';
-/** Fußzeile für den Wochenbericht (der Link-Text bleibt auch im Postfach ohne Link lesbar) */
-export const RELEASE_LINE = `\n\n💻 Neueste Version vom Orbiter: <a href="${RELEASE_URL}">github.com/echtebalance/disziplin-orbiter</a>`;
+/** Was sich in welcher Version geändert hat */
+export const CHANGELOG_URL = 'https://github.com/echtebalance/disziplin-orbiter/blob/main/CHANGELOG.md';
 
 export const texts = {
   welcome: (name: string) =>
@@ -164,7 +164,7 @@ export const texts = {
       '/anfrage Text - Nachricht an echte BΛLΛNCΣ (z. B. Trainingsplan anfragen)',
       '/datenschutz - was gespeichert wird',
       '/loeschen - dein Konto und alle Daten löschen',
-      `💻 Offener Code: <a href="${RELEASE_URL}">neueste Version auf GitHub</a>`,
+      `💻 Offener Code: <a href="${RELEASE_URL}">neueste Version auf GitHub</a> · <a href="${CHANGELOG_URL}">Changelog</a>`,
       '',
       '<b>Instagram</b>',
       '/insta - Übersicht und Anleitung zum Export',
