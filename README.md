@@ -1,6 +1,6 @@
 # BΛLΛNCΣ - Orbiter
 
-![BODY · GAME · HUSTLE · MIND](docs/banner.png)
+![BODY · GAME · HUSTLE · MIND](docs/banner.gif)
 
 **Telegram-Bot für Disziplin: Habits, Training und Instagram.**
 Von [echte BΛLΛNCΣ](https://instagram.com/echte_balance) · *Body · Game · Hustle · Mind*
