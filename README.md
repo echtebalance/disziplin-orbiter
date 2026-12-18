@@ -1,4 +1,4 @@
-# Jarvis
+# BΛLΛNCΣ - Orbiter
 
 **Telegram-Bot für Disziplin: Habits, Training und Instagram.**
 Von [echte BΛLΛNCΣ](https://instagram.com/echte_balance) · *Body · Game · Hustle · Mind*
@@ -9,11 +9,11 @@ Von [echte BΛLΛNCΣ](https://instagram.com/echte_balance) · *Body · Game · 
 
 ## Deutsch
 
-Jarvis ist ein Telegram-Bot, der dir hilft, jeden Tag dranzubleiben. Er läuft bei uns auf einem Raspberry Pi und ist hier offen einsehbar, damit jeder nachprüfen kann, was er tut und was er speichert.
+Der Orbiter ist ein Telegram-Bot, der dir hilft, jeden Tag dranzubleiben. Er läuft bei uns auf einem Raspberry Pi und ist hier offen einsehbar, damit jeder nachprüfen kann, was er tut und was er speichert.
 
 ### Funktionen
 
-| Bereich | Was Jarvis macht | Befehle |
+| Bereich | Was der Orbiter macht | Befehle |
 |---|---|---|
 | **Habits** | Tägliche Aufgaben abhaken, Zeiten eintragen, Ziele je Aufgabe, Erinnerungen zur Uhrzeit | `/hustle` `/log` `/habit` `/time` `/reset` |
 | **Termine** | Termine eintragen, Erinnerung davor, Tages- und Wochenberichte | `/termin` `/termine` `/erinnerung` |
@@ -63,7 +63,7 @@ Die Texte im Bot (`apps/bot/src/texts.ts`) sind auf echte BΛLΛNCΣ zugeschnitt
 
 ### Unterstützen
 
-Jarvis ist kostenlos und ohne Werbung. Wenn er dir hilft, freuen wir uns über eine Spende, damit Server und Weiterentwicklung laufen können:
+Der Orbiter ist kostenlos und ohne Werbung. Wenn er dir hilft, freuen wir uns über eine Spende, damit Server und Weiterentwicklung laufen können:
 
 **[💜 Jetzt unterstützen (PayPal)](https://paypal.me/counting)**
 
@@ -73,17 +73,17 @@ Im Bot geht das auch mit `/unterstuetzen`.
 
 Der Code steht unter der **GNU AGPL-3.0** (siehe `LICENSE`). Wer den Bot verändert und als Dienst für andere betreibt, muss den geänderten Quellcode ebenfalls offenlegen.
 
-Name, Logo und Bilder von **echte BΛLΛNCΣ** und **Jarvis** sind nicht Teil der Lizenz und dürfen ohne Erlaubnis nicht verwendet werden.
+Name, Logo und Bilder von **echte BΛLΛNCΣ** und **BΛLΛNCΣ - Orbiter** (früher Jarvis) sind nicht Teil der Lizenz und dürfen ohne Erlaubnis nicht verwendet werden.
 
 ---
 
 ## English
 
-Jarvis is a Telegram bot that helps you stay disciplined every day. We run it on a Raspberry Pi and publish the code so anyone can check what it does and what it stores. The bot itself speaks German.
+Orbiter is a Telegram bot that helps you stay disciplined every day. We run it on a Raspberry Pi and publish the code so anyone can check what it does and what it stores. The bot itself speaks German.
 
 ### Features
 
-| Area | What Jarvis does | Commands |
+| Area | What Orbiter does | Commands |
 |---|---|---|
 | **Habits** | Check off daily tasks, log time, goals per task, reminders at a set time | `/hustle` `/log` `/habit` `/time` |
 | **Appointments** | Add appointments, reminders before, daily and weekly reports | `/termin` `/termine` `/erinnerung` |
@@ -109,12 +109,12 @@ Copy `.env.example` to `.env`, fill it in, then run `npm install`, `npm run db:m
 
 ### Support
 
-Jarvis is free and has no ads. If it helps you, a donation keeps the server and development going:
+Orbiter is free and has no ads. If it helps you, a donation keeps the server and development going:
 
-**[💜 Support Jarvis (PayPal)](https://paypal.me/counting)**
+**[💜 Support Orbiter (PayPal)](https://paypal.me/counting)**
 
 ### License
 
 Code: **GNU AGPL-3.0** (see `LICENSE`). If you modify the bot and run it as a service for others, you must publish your modified source code too.
 
-The names, logo and images of **echte BΛLΛNCΣ** and **Jarvis** are not covered by the license and may not be used without permission.
+The names, logo and images of **echte BΛLΛNCΣ** and **BΛLΛNCΣ - Orbiter** (formerly Jarvis) are not covered by the license and may not be used without permission.
