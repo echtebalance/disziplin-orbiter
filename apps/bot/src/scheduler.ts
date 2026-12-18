@@ -24,7 +24,7 @@ import {
   ensureSynced, neglectedText, neglectRules, openCount, unansweredText, unlocked, UNANSWERED_DEFAULT,
 } from './instagram-api.ts';
 import { config } from './config.ts';
-import { texts } from './texts.ts';
+import { RELEASE_LINE, texts } from './texts.ts';
 import { esc } from './context.ts';
 
 const START_WINDOW = 10; // Minuten: Start-Erinnerung nur kurz nach der Uhrzeit
@@ -112,7 +112,7 @@ export async function tickCustomer(cid: number, now: LocalNow, send: Send) {
   const wk = await getNotification(db, cid, 'weekly_report', NOTIFY_DEFAULTS.weekly_report);
   if (wk.enabled && now.dow === 6 && inWindow(now, toMin(wk.localTime ?? '20:00'), LATE_WINDOW) && (await once('weekly_report', weekStart(now.day)))) {
     const per = currentPeriod('woche', now);
-    await deliverReport(cid, `📊 Wochenbericht ${per.title}`.slice(0, 80), await statsFor(cid, per.title, per.from, per.to, now.day), send);
+    await deliverReport(cid, `📊 Wochenbericht ${per.title}`.slice(0, 80), (await statsFor(cid, per.title, per.from, per.to, now.day)) + RELEASE_LINE, send);
   }
   const mo = await getNotification(db, cid, 'monthly_report', NOTIFY_DEFAULTS.monthly_report);
   const moAt = toMin(mo.localTime ?? '08:00');
