@@ -11,7 +11,7 @@ import { texts } from './texts.ts';
 import { identity, esc, type BotContext } from './context.ts';
 import { setUserCommands } from './commands.ts';
 import { messageDoneKb } from './admin.ts';
-import { confirmLogin, createConfirmedLogin, loginPending, rejectLogin, START_PREFIX } from '@echte-balance/website/auth';
+import { confirmLogin, createConfirmedLogin, createLoginCode, endEverywhere, loginCallback, loginPending, LOGIN_CALLBACK, parseStartPayload, rejectLogin, showLoginCode, CODE_MINUTES, type LoginFrom } from '@echte-balance/website/auth';
 
 export const account = new Composer<BotContext>();
 
@@ -67,12 +67,13 @@ function welcomeKb() {
 account.command('start', async (ctx) => {
   // Chat-Anmeldung im Browser: t.me/<bot>?start=chat_<code>. Geht für alle, auch ohne Einladung.
   const payload = String(ctx.match ?? '').trim();
-  if (payload.startsWith(START_PREFIX)) {
+  const login = parseStartPayload(payload); // chat_<code>, mit Herkunft chati_/chata_/chatb_<code>
+  if (login) {
     // Nicht sofort bestätigen: Wer einen fremden Anmelde-Link zugeschickt bekommt und nur auf Start tippt,
     // würde sonst den Browser einer anderen Person mit dem eigenen Konto anmelden. Darum erst nachfragen.
-    const token = payload.slice(START_PREFIX.length);
-    if (!(await loginPending(getPool(), token))) return ctx.reply(LOGIN_EXPIRED);
-    const kb = new InlineKeyboard().text('✅ Ja, das bin ich', `lg:ok:${token}`).row().text('❌ Nein, abbrechen', `lg:no:${token}`);
+    const { token, from } = login;
+    if (!token || !(await loginPending(getPool(), token))) return ctx.reply(LOGIN_EXPIRED);
+    const kb = new InlineKeyboard().text('✅ Ja, das bin ich', loginCallback('ok', token, from)).row().text('❌ Nein, abbrechen', loginCallback('no', token, from));
     return ctx.reply(
       '🔐 <b>Im Browser anmelden?</b>\n' +
         'Ein Browser möchte sich mit deinem Telegram-Konto bei echte BΛLΛNCΣ anmelden. Er bekommt Zugriff auf deinen Chat, dein Bot-Konto, Pläne und Instagram-Daten.\n\n' +
@@ -145,16 +146,55 @@ export async function featuresLine(customerId: number, admin: boolean): Promise<
     (siteUrl ? `\n🌐 Alles auch auf der Seite: ${siteUrl}/mein-bot` : '');
 }
 
-// Rückfrage zur Browser-Anmeldung (aus /start chat_<code>): erst hier wird der Code bestätigt
-account.callbackQuery(/^lg:(ok|no):([A-Za-z0-9_-]{32})$/, async (ctx) => {
-  const [, choice, token] = ctx.match;
+/** Nach „Ja“: wie es zurückgeht, je nach Herkunft (docs/SYSTEM_ENTWURF.md, Etappe 2) */
+function loginDoneText(from: LoginFrom | null): string {
+  if (from === 'i') return '✅ <b>Du bist angemeldet.</b>\nWechsle zurück in die App, in der du die Seite geöffnet hast (z. B. oben links „◀ Instagram“). Die Seite geht dort von selbst weiter.';
+  if (from === 'a') return '✅ <b>Du bist angemeldet.</b>\nÖffne wieder die App echte BΛLΛNCΣ, dort geht es von selbst weiter.';
+  return '✅ <b>Du bist im Browser angemeldet.</b>\nGeh zurück in deinen Browser, es geht dort von selbst weiter.';
+}
+
+/** Text zum Code zum Abtippen (docs/SYSTEM_ENTWURF.md, Weg B), mit Warnung gegen Betrug */
+function codeHint(code: string, fallback: boolean): string {
+  return (fallback ? 'Geht es dort nicht weiter? Tippe auf der Seite auf „Code aus Telegram“ und gib ein:\n' : '🔢 <b>Dein Anmelde-Code</b>\nTippe auf der Seite unter Anmelden auf „Code aus Telegram“ und gib ein:\n') +
+    `<code>${showLoginCode(code)}</code>  (${CODE_MINUTES} Minuten gültig, nur einmal)\n\n` +
+    '⚠️ Gib diesen Code niemandem. Wir fragen nie danach.';
+}
+
+// Code zum Abtippen jederzeit: geht in jedem Browser und in der App vom Homebildschirm
+account.command('code', async (ctx) => {
+  const code = await createLoginCode(getPool(), { id: ctx.from!.id, username: ctx.from!.username }).catch(() => null);
+  if (!code) return ctx.reply('Das hat gerade nicht geklappt. Versuch es gleich nochmal.');
+  return ctx.reply(codeHint(code, false), { parse_mode: 'HTML' });
+});
+
+// Nach dem Einlösen eines Codes schickt der Chat-Server eine Meldung mit diesem Knopf
+account.callbackQuery('ses:end', async (ctx) => {
+  const done = await endEverywhere(getPool(), ctx.from.id).catch(() => null);
+  if (!done) return ctx.answerCallbackQuery({ text: 'Hat nicht geklappt. Bitte nochmal tippen.', show_alert: true });
+  const { passwordReset } = done;
+  await ctx.answerCallbackQuery({ text: '✅ Alle Geräte abgemeldet' });
+  await ctx.editMessageText(
+    '🚪 <b>Alle Geräte sind abgemeldet.</b>\nMelde dich auf deinen eigenen Geräten neu mit Telegram an. Mitteilungen dort bitte neu einschalten.' +
+      (passwordReset ? '\n\n🔑 Dein Passwort für den Chatnamen ist gelöscht. Ein neues setzt du nach der Anmeldung im Konto.' : ''),
+    { parse_mode: 'HTML' },
+  ).catch(() => {});
+});
+
+// Rückfrage zur Browser-Anmeldung (aus /start chat_<code>): erst hier wird der Code bestätigt.
+// Alte Knöpfe lg:ok:<code> gehen weiter, neue tragen die Herkunft mit (lg:ok:i:<code>).
+account.callbackQuery(LOGIN_CALLBACK, async (ctx) => {
+  const [, choice, fromRaw, token] = ctx.match;
+  const from = (fromRaw || null) as LoginFrom | null;
   await ctx.answerCallbackQuery();
   if (choice === 'no') {
     await rejectLogin(getPool(), token!);
     return ctx.editMessageText('❌ Abgebrochen. Der Browser wurde nicht angemeldet.').catch(() => ctx.reply('❌ Abgebrochen.'));
   }
-  const ok = await confirmLogin(getPool(), token!, { id: ctx.from.id, username: ctx.from.username });
-  const text = ok ? '✅ <b>Du bist im Browser angemeldet.</b>\nGeh zurück in deinen Browser, es geht dort von selbst weiter.' : LOGIN_EXPIRED;
+  const tg = { id: ctx.from.id, username: ctx.from.username };
+  const ok = await confirmLogin(getPool(), token!, tg);
+  // Dazu gleich ein Code zum Abtippen: falls die Seite nicht von selbst weitergeht (anderer Speicher, App neu gestartet)
+  const code = ok ? await createLoginCode(getPool(), tg).catch(() => null) : null;
+  const text = ok ? loginDoneText(from) + (code ? '\n\n' + codeHint(code, true) : '') : LOGIN_EXPIRED;
   await ctx.editMessageText(text, { parse_mode: 'HTML' }).catch(() => ctx.reply(text, { parse_mode: 'HTML' }));
 });
 
@@ -299,7 +339,7 @@ account.callbackQuery(/^site:ok:(\d{1,12})$/, async (ctx) => {
   if (m?.telegram_user_id && site) {
     const login = await createConfirmedLogin(getPool(), { id: Number(m.telegram_user_id) }).catch(() => null);
     await ctx.api.sendMessage(Number(m.telegram_user_id), '🎟 Du bist reingelassen! Hast du die Webseite noch offen, geht sie in ein paar Sekunden von selbst auf. Sonst tipp auf „Jetzt reinkommen“, dann bist du gleich angemeldet.',
-      { reply_markup: new InlineKeyboard().url('🌐 Jetzt reinkommen', login ? `${site}/?anmelden=${login}` : `${site}/login`) }).catch(() => {});
+      { reply_markup: new InlineKeyboard().url('🌐 Jetzt reinkommen', login ? `${site}/login?anmelden=${login}&next=/` : `${site}/login`) }).catch(() => {});
   }
 });
 
