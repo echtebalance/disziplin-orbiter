@@ -6,6 +6,8 @@ All notable changes to **BΛLΛNCΣ - Orbiter**. Newest first.
 ## Unveröffentlicht
 
 ### Geändert
+- Anmeldung im Browser (nur mit der Webseite): Nach „✅ Ja, das bin ich“ sagt der Bot passend, wie es zurück zur Seite geht – im Browser, im Browser von Instagram oder in der App vom Homebildschirm – und schickt einen Code zum Abtippen mit, falls die Seite nicht von selbst weitergeht. Ältere Knöpfe funktionieren weiter.
+- „🌐 Jetzt reinkommen“ nach dem Reinlassen führt über die Anmeldeseite.
 - Der Wochenbericht endet wieder wie vorher, ohne Link zu GitHub.
 - `/hilfe` zeigt neben der neuesten Version auch einen Link zum Changelog.
 
