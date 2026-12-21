@@ -3,7 +3,7 @@
 Alle wichtigen Änderungen am **BΛLΛNCΣ - Orbiter**. Neueste Version oben.
 All notable changes to **BΛLΛNCΣ - Orbiter**. Newest first.
 
-## Unveröffentlicht
+## [1.0.3] – 2026-12-21
 
 ### Neu
 - **Training: ein Satz mit und direkt danach ohne Gewicht** bei Körpergewichtsübungen (`15x25+25`), zählt als ein Satz.
@@ -58,6 +58,7 @@ Erste offizielle Version.
 
 Erster öffentlicher Stand als **Jarvis**: Habits, Training mit Plänen, Instagram-Export, Instagram-Tracker über die Meta-API und KI-Antwortvorschläge.
 
+[1.0.3]: https://github.com/echtebalance/disziplin-orbiter/releases/tag/v1.0.3
 [1.0.2]: https://github.com/echtebalance/disziplin-orbiter/releases/tag/v1.0.2
 [1.0.1]: https://github.com/echtebalance/disziplin-orbiter/releases/tag/v1.0.1
 [1.0.0]: https://github.com/echtebalance/disziplin-orbiter/releases/tag/v1.0.0
