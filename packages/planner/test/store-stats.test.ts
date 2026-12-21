@@ -204,6 +204,64 @@ test('Training: nach Übungen, an reinen Ausdauertagen nach Zeit', { skip }, () 
     assert.equal(row.exDone, 4);
   }));
 
+test('Training ohne Ziel: das Bessere aus Übungen und Zeit', { skip }, () =>
+  withCustomer(async (c, cid) => {
+    await ensurePlanner(c, cid);
+    const tr = (await findHabit(c, cid, 'training'))!;
+    await updateHabit(c, cid, tr.id, { min_min: 60, max_min: 120, days: [1, 2, 3, 4] });
+    await record(c, tr.id, '2026-11-16', 'done', 60); // Mo 3/5 Übungen, volle Zeit
+    await record(c, tr.id, '2026-11-17', 'done', 30); // Di alle Übungen, halbe Zeit
+    await record(c, tr.id, '2026-11-18', 'done', 20); // Mi 2/5 Übungen, ein Drittel der Zeit
+    const exercisesByDay = new Map([
+      ['2026-11-16', { done: 3, planned: 5 }], ['2026-11-17', { done: 5, planned: 5 }], ['2026-11-18', { done: 2, planned: 5 }], ['2026-11-19', { done: 3, planned: 5 }],
+    ]);
+    const opts = { exercisesByDay, cardioByDay: new Map<string, number>() };
+    const row = async (from: string, to = from) => (await computeStats(c, cid, from, to, to, opts)).rows.find((x) => x.habit.id === tr.id)!;
+    assert.deepEqual([(await row('2026-11-16')).pct, (await row('2026-11-16')).mode], [100, 'time']);
+    assert.deepEqual([(await row('2026-11-17')).pct, (await row('2026-11-17')).mode], [100, 'exercises']);
+    assert.equal((await row('2026-11-18')).pct, 40);
+    assert.equal((await row('2026-11-19')).pct, 60, 'nur Sätze, keine Zeit');
+    const week = await row('2026-11-16', '2026-11-19');
+    assert.equal(week.pct, 75); // (100 + 100 + 40 + 60) / 4
+    assert.equal(week.minutes, 110);
+    assert.equal(week.done, 4);
+    assert.deepEqual([week.mode, week.exDone, week.exPlanned], ['exercises', 13, 20], 'auch der Montag, an dem die Zeit zählt');
+    // Laufen am selben Tag: zählt für die Quote, steht im Zeitvergleich aber nur unter Ausdauer
+    const run = await computeStats(c, cid, '2026-11-19', '2026-11-19', '2026-11-19', { exercisesByDay, cardioByDay: new Map([['2026-11-19', 60]]) });
+    assert.equal(run.rows.find((x) => x.habit.id === tr.id)!.pct, 100);
+    assert.equal(run.minutesByCategory.habit, 0);
+  }));
+
+test('Training-Wertung wählbar: nur Übungen, nur Zeit, das Bessere', { skip }, () =>
+  withCustomer(async (c, cid) => {
+    await ensurePlanner(c, cid);
+    const tr = (await findHabit(c, cid, 'training'))!;
+    await updateHabit(c, cid, tr.id, { min_min: 60, max_min: 120, days: [1, 2, 3, 4] });
+    await record(c, tr.id, '2026-11-16', 'done', 60); // Mo 3/5 Übungen, volle Zeit
+    await record(c, tr.id, '2026-11-17', 'done', 30); // Di 5/5, halbe Zeit
+    const exercisesByDay = new Map([['2026-11-16', { done: 3, planned: 5 }], ['2026-11-17', { done: 5, planned: 5 }], ['2026-11-18', { done: 2, planned: 5 }]]);
+    const cardioByDay = new Map([['2026-11-19', 45]]); // Do nur Laufen
+    const opts = { exercisesByDay, cardioByDay };
+    const pcts = async () => {
+      const out: (number | null)[] = [];
+      for (const d of ['2026-11-16', '2026-11-17', '2026-11-18', '2026-11-19']) {
+        out.push((await computeStats(c, cid, d, d, d, opts)).rows.find((x) => x.habit.id === tr.id)!.pct);
+      }
+      return out;
+    };
+    assert.deepEqual(await pcts(), [100, 100, 40, 75], 'das Bessere');
+    await updateHabit(c, cid, tr.id, { score_by: 'uebungen' });
+    assert.deepEqual(await pcts(), [60, 100, 40, 75], 'nur Übungen, ohne Sätze die Zeit');
+    await updateHabit(c, cid, tr.id, { score_by: 'zeit' });
+    assert.deepEqual(await pcts(), [100, 50, 0, 75], 'nur Zeit');
+    const mi = (await computeStats(c, cid, '2026-11-18', '2026-11-18', '2026-11-18', opts)).rows.find((x) => x.habit.id === tr.id)!;
+    assert.deepEqual([mi.entered, mi.missing, mi.done], [1, 0, 0], 'Sätze ohne Zeit: eingetragen, aber 0 %');
+    const sa = await computeStats(c, cid, '2026-11-21', '2026-11-21', '2026-11-21', { ...opts, exercisesByDay: new Map([['2026-11-21', { done: 2, planned: 5 }]]) });
+    assert.equal(sa.rows.find((x) => x.habit.id === tr.id), undefined, 'Sätze am Ruhetag drücken die Quote nicht');
+    await updateHabit(c, cid, tr.id, { score_by: 'uebungen', goal_min: 90 });
+    assert.equal((await computeStats(c, cid, '2026-11-16', '2026-11-16', '2026-11-16', opts)).rows.find((x) => x.habit.id === tr.id)!.pct, 60, 'auch mit Ziel nach Übungen');
+  }));
+
 test('Zurücksetzen löscht nur eigene Einträge des Tages', { skip }, () =>
   withCustomer(async (c, cid) => {
     await ensurePlanner(c, cid);

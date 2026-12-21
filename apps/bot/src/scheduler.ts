@@ -190,7 +190,7 @@ export async function tickInstagram(c: { accountId: number; customerId: number; 
   if (!r.ok) return send(r.message);
   const parts: string[] = [];
   if (st.enabled) {
-    const list = await unansweredComments(db, c.accountId);
+    const list = await unansweredComments(db, c.accountId, 1000);
     const since = Date.now() - 24 * 3_600_000;
     const fresh = list.filter((x) => new Date(x.firstSeenAt).getTime() >= since).length;
     if (list.length) parts.push(unansweredText(list, `📬 <b>${openCount(list.length)}</b>${fresh ? ` (${fresh} neu)` : ''}`, 10) + '\n→ /unbeantwortet');

@@ -46,6 +46,8 @@ export const LOCK = {
    * Braucht ein Vorgang beide Sperren (z. B. Punkte für Taler kaufen): immer erst rpgCharacters, dann wallet.
    */
   rpgCharacters: 2,
+  /** Konto löschen */
+  account: 3,
 } as const;
 
 /**

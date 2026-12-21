@@ -7,12 +7,12 @@ import { getNotification, setNotification, type NotificationSetting } from '@ech
 import {
   addDays, dayLabel, dayNum, dd, fmtDur, fmtRange, freeLabel, hhmm, InputError, norm, nowIn,
   parseDays, parseFreeDays, parseHours, parseMinutes, parseTermin, parseTime, toMin, weekLabel, weekStart,
-  DAY_NAMES, type LocalNow,
+  DAY_NAMES, parseFreeDay, type LocalNow,
 } from '@echte-balance/planner/time';
 import {
   addEvent, createHabit, deleteEvent, deleteHabit, deleteLogs, deleteWeekFree, ensurePlanner, eventsFrom,
   findHabit, getHabit, getWeekFree, listHabits, logsBetween, onVacation, pausedDays, record, saveWeekFree,
-  updateHabit, updateSettings, workPaused, runsOnFree, VACATION_OPEN, goalOf, timeButtons, type Category, type Habit, type PlannerSettings,
+  setDayFree, setFixedFree, updateHabit, updateSettings, workPaused, runsOnFree, VACATION_OPEN, goalOf, timeButtons, type Category, type Habit, type PlannerSettings,
 } from '@echte-balance/planner/store';
 import {
   applies, computeStats, currentPeriod, previousPeriod, type HabitStat, type StatsResult,
@@ -174,7 +174,7 @@ export function formatStats(title: string, r: StatsResult, cardio?: CardioSummar
     t += `\n\n🏆 Beste: ${esc(best.habit.label)} (${best.pct}%) · 🔻 Schwächste: ${esc(worst.habit.label)} (${worst.pct}%)`;
   }
   if (!r.byDay) {
-    t += '\n\n<i>Wertung: Zeit im Verhältnis zur Mindestzeit (bzw. zum Wochensoll), Training nach abgeschlossenen Übungen. ' +
+    t += '\n\n<i>Wertung: Zeit im Verhältnis zur Mindestzeit (bzw. zum Wochensoll), beim Training zählt das Bessere aus Übungen und Zeit (mit eigenem Ziel die Zeit; einstellbar mit /habit wertung). ' +
       'Einzelne Aufgaben können über 100 % gehen; in der Gesamtquote zählt jede höchstens 100 %. ' +
       'Tage ohne Eintrag zählen als offen, der heutige Tag erst, sobald er eingetragen ist.</i>';
   }
@@ -385,7 +385,8 @@ planner.command('habit', async (ctx) => {
         hs.map((h) =>
           `${h.active ? '•' : '💤'} <code>${esc(h.key)}</code> - ${esc(h.label)} (${fmtRange(h.min_min, h.max_min)}) · ${CATEGORY_LABEL[h.category]}` +
           (h.weekly_goal_min ? ` · Soll ${fmtDur(h.weekly_goal_min)}/Woche` : h.goal_min ? ` · Ziel ${fmtDur(h.goal_min)}` : '') +
-          (h.counts ? '' : ' · nur Zeiterfassung'),
+          (h.counts ? '' : ' · nur Zeiterfassung') +
+          (h.key === 'training' && h.score_by ? ` · zählt nur ${h.score_by === 'zeit' ? 'Zeit' : 'Übungen'}` : ''),
         ).join('\n') +
         '\n\n✨ Fertige Vorlagen mit einem Tipp: /habit vorlagen\n' +
         '/habit neu yoga 10 30 Yoga am Abend\n/habit dauer name 1h 3h (Mindest- und Höchstzeit, die Zeit-Knöpfe)\n' +
@@ -393,6 +394,7 @@ planner.command('habit', async (ctx) => {
         '/habit woche arbeit 38,5 (Wochensoll in Stunden) · /habit woche arbeit aus\n' +
         '/habit knöpfe arbeit 4h 6h 8h 10h (eigene Zeit-Buttons) · /habit knöpfe arbeit standard\n' +
         '/habit art name arbeit|hustle|habit\n' +
+        '/habit wertung training beides|übungen|zeit (was beim Training 100 % ergibt)\n' +
         '/habit frei lesen an|aus (läuft an freien Tagen und im Urlaub, Übersicht: /frei)\n' +
         '/habit aus name · /habit an name\n/habit löschen name (oder 🗑 antippen)',
       { ...html, reply_markup: kb },
@@ -434,6 +436,28 @@ planner.command('habit', async (ctx) => {
       `✅ ${h.label}: Ziel ${fmtDur(goal)} = 100 %.\n` +
         `${fmtDur(Math.round(goal * 2 / 3))} wären 67 %, ${fmtDur(Math.round(goal * 4 / 3))} 133 %. In die Gesamtquote zählt ein Habit höchstens mit 100 %.` +
         (h.weekly_goal_min ? `\nHinweis: Das Wochensoll (${fmtDur(h.weekly_goal_min)}) hat Vorrang. Aus mit /habit woche ${h.key} aus` : ''),
+    );
+  }
+  // Training: was 100 % ergibt (docs/TRAINING_UND_KALENDER_WUENSCHE_ENTWURF.md, Teil B)
+  if (sub === 'wertung') {
+    if (h.key !== 'training') return ctx.reply('Die Wertung gibt es nur beim Training: /habit wertung training beides|übungen|zeit');
+    const arg = (a[2] ?? '').toLowerCase();
+    const by = ['beides', 'besser', 'standard'].includes(arg) ? null
+      : ['übungen', 'uebungen', 'übung', 'uebung', 'sätze', 'saetze'].includes(arg) ? 'uebungen' as const
+      : arg === 'zeit' ? 'zeit' as const : undefined;
+    if (by === undefined) {
+      const now = h.score_by === 'zeit' ? 'nur Zeit' : h.score_by === 'uebungen' ? 'nur Übungen' : 'das Bessere aus Übungen und Zeit';
+      return ctx.reply(
+        `Training zählt gerade: <b>${now}</b>\n\n/habit wertung training beides - das Bessere aus Übungen und Zeit (Vorgabe; mit eigenem Ziel die Zeit)\n` +
+          '/habit wertung training übungen - Anteil der Übungen, ohne Sätze die Zeit\n/habit wertung training zeit - nur die Zeit (Trainingszeit oder Ausdauer)',
+        html,
+      );
+    }
+    await updateHabit(getPool(), P.cid, h.id, { score_by: by });
+    return ctx.reply(
+      by === 'zeit' ? `✅ Training zählt jetzt nur nach Zeit: 100 % = ${fmtDur(goalOf(h))}. Sätze werden weiter gespeichert.`
+        : by === 'uebungen' ? '✅ Training zählt jetzt nach Übungen: alle Übungen im Plan = 100 %. An Tagen ohne Sätze zählt die Zeit.'
+        : `✅ Training zählt wieder das Bessere: alle Übungen oder ${fmtDur(goalOf(h))} sind 100 %.`,
     );
   }
   if (sub === 'woche') {
@@ -633,6 +657,20 @@ planner.command('frei', async (ctx) => {
     next = true;
     t = t.slice(1);
   }
+  // „/frei heute“: kurzfristig frei bekommen. Nur dieser Tag ändert sich, die anderen freien Tage der Woche bleiben.
+  const one = next ? null : parseFreeDay(t);
+  if (one) {
+    const day = one.word === 'heute' ? P.now.day : addDays(P.now.day, 1);
+    await setDayFree(getPool(), P.cid, day, one.free);
+    const week = (await getWeekFree(getPool(), P.cid, weekStart(day))) ?? P.s.free_days;
+    const name = `${one.word === 'heute' ? 'Heute' : 'Morgen'} (${dd(day)})`;
+    return ctx.reply(
+      (one.free ? `😌 ${name} ist frei.` : `💼 ${name} ist kein freier Tag mehr.`) +
+        `\nFrei in der Woche ${weekLabel(weekStart(day))}: ${freeLabel(week)}\n${await freeHabitsLine(P.cid)}` +
+        (!one.free && onVacation(P.s, day) ? '\n🏖 Der Urlaubsmodus ist an, die Pause gilt deshalb weiter. Beenden: /urlaub aus' : '') +
+        (one.free ? `\nDoch nicht: /frei ${one.word} nicht` : ''),
+    );
+  }
   const cur = weekStart(P.now.day);
   const ws = next || P.now.dow === 0 ? addDays(cur, 7) : cur;
   const wname = ws === cur ? 'Diese Woche' : 'Nächste Woche';
@@ -647,7 +685,7 @@ planner.command('frei', async (ctx) => {
         `Wöchentliche Frage: ${P.s.ask_weekly ? `an (sonntags ${ASK_HOUR}:00)` : 'aus'}\nUrlaub: ${vacText(P.s, P.now.day)}\n` +
         `${esc(await freeHabitsLine(P.cid))}\n\n` +
         '✅ = frei. Tage antippen zum Ändern, dann „Fertig“.\n▶ läuft an freien Tagen, ⏸ macht Pause: antippen zum Umschalten.\n' +
-        '/frei fix Sa So · /frei di sa · /frei fragen an · /habit frei lesen an',
+        '/frei heute · /frei morgen · /frei fix Sa So · /frei di sa · /frei fragen an · /habit frei lesen an',
       { ...html, reply_markup: await freeKb(P.cid, P.s, ws) },
     );
   }
@@ -655,7 +693,7 @@ planner.command('frei', async (ctx) => {
     const rest = t.slice(1);
     const days = none.includes(rest[0] ?? '') ? [] : parseFreeDays(rest);
     if (!days || (!days.length && !rest.length)) return ctx.reply('Nutzung: /frei fix Sa So · /frei fix keine');
-    await updateSettings(getPool(), P.cid, { free_days: days });
+    await setFixedFree(getPool(), P.cid, P.now.day, days);
     return ctx.reply(`✅ Feste freie Tage: ${freeLabel(days)}\nGilt jede Woche, außer du stellst für eine Woche etwas anderes ein.`);
   }
   if (sub === 'fragen') {
@@ -671,7 +709,7 @@ planner.command('frei', async (ctx) => {
     return ctx.reply(`↩️ ${wname}: Sonderregel entfernt, es gelten wieder die festen freien Tage (${freeLabel(P.s.free_days)}).`);
   }
   const days = none.includes(sub) ? [] : parseFreeDays(t);
-  if (!days) return ctx.reply('Tage nicht erkannt. Beispiele: /frei di · /frei Dienstag · /frei Di, Sa · /frei keine · /frei fix Sa So');
+  if (!days) return ctx.reply('Tage nicht erkannt. Beispiele: /frei heute · /frei di · /frei Dienstag · /frei Di, Sa · /frei keine · /frei fix Sa So');
   await saveWeekFree(getPool(), P.cid, ws, days);
   await ctx.reply(`✅ ${wname} (${weekLabel(ws)}) frei: ${freeLabel(days)}\nDas ersetzt für diese Woche deine festen freien Tage.`);
 });

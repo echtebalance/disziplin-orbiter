@@ -2,11 +2,12 @@
 import { Composer, InlineKeyboard } from 'grammy';
 import { getPool, withTransaction } from '@echte-balance/db';
 import {
-  touchCustomer, ensureCustomer, redeemInvite, deleteCustomer, createInvite, requestAccess, getAccessRequest, decideAccess, saveMessage, messageBlocked,
-  recordVisit, recordGuide, activeModules, unlockStates, audit, requestSiteAccess, decideSiteAccess,
+  touchCustomer, ensureCustomer, redeemInvite, createInvite, requestAccess, getAccessRequest, decideAccess, saveMessage, messageBlocked,
+  recordVisit, recordGuide, activeModules, unlockStates, audit, requestSiteAccess, decideSiteAccess, hasCustomer,
 } from '@echte-balance/core/customers';
 import { config, linkFor, siteInMaintenance } from './config.ts';
 import { createAccessCode, showCode } from '@echte-balance/website/access-codes';
+import { bannedText, deleteAccount } from '@echte-balance/website/account';
 import { texts } from './texts.ts';
 import { identity, esc, type BotContext } from './context.ts';
 import { setUserCommands } from './commands.ts';
@@ -163,7 +164,7 @@ function codeHint(code: string, fallback: boolean): string {
 // Code zum Abtippen jederzeit: geht in jedem Browser und in der App vom Homebildschirm
 account.command('code', async (ctx) => {
   const code = await createLoginCode(getPool(), { id: ctx.from!.id, username: ctx.from!.username }).catch(() => null);
-  if (!code) return ctx.reply('Das hat gerade nicht geklappt. Versuch es gleich nochmal.');
+  if (!code) return ctx.reply('Anmelde-Codes gibt es nur mit der Webseite.');
   return ctx.reply(codeHint(code, false), { parse_mode: 'HTML' });
 });
 
@@ -240,7 +241,7 @@ account.callbackQuery(/^acc:(ok|no):(\d{1,15})$/, async (ctx) => {
   }
   // Wartungsschild an: dazu ein persönlicher Zugangscode für die Webseite
   const site = await sendSiteCode(ctx, tgId, name);
-  const invite = await createInvite(getPool(), { note: `Anfrage: ${name}`, expiresInDays: 14 });
+  const invite = await createInvite(getPool(), { note: `Anfrage: ${name}`, expiresInDays: 14, telegramUserId: tgId });
   const link = `https://t.me/${ctx.me.username}?start=${invite.code}`;
   const sent = await ctx.api
     .sendMessage(tgId, `🎉 <b>Du bist freigeschaltet!</b>\nTippe auf den Button, um loszulegen.`, {
@@ -263,7 +264,7 @@ account.callbackQuery('acc:done', (ctx) => ctx.answerCallbackQuery());
 async function sendSiteCode(ctx: BotContext, tgId: number, name: string): Promise<string | null> {
   const origin = await siteInMaintenance();
   if (!origin) return null;
-  const code = showCode(await createAccessCode(getPool(), `Telegram: ${name}`.slice(0, 100)));
+  const code = showCode(await createAccessCode(getPool(), `Telegram: ${name}`.slice(0, 100), tgId));
   const link = `${origin}/?zugang=${code}`;
   // Der Knopf meldet beim ersten Öffnen (24 Stunden) gleich mit Telegram an (docs/CODE_ANGEMELDET_ENTWURF.md)
   const login = await createConfirmedLogin(getPool(), { id: tgId }).catch(() => null);
@@ -310,6 +311,11 @@ account.callbackQuery(/^web:(ok|no):(\d{1,15})$/, async (ctx) => {
   if (!isAdmin(ctx)) return ctx.answerCallbackQuery();
   const tgId = Number(ctx.match[2]);
   const label = ctx.callbackQuery.message?.text?.match(/von (.+?) \(/)?.[1] ?? String(tgId);
+  // Knopf gibt es nur für Leute mit Bot-Konto. Inzwischen gelöscht: nicht wieder speichern und nicht anschreiben
+  if (!(await hasCustomer(getPool(), tgId))) {
+    await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [[{ text: 'Konto gibt es nicht mehr', callback_data: 'acc:done' }]] } }).catch(() => {});
+    return ctx.answerCallbackQuery({ text: 'Dieses Konto gibt es nicht mehr.', show_alert: true });
+  }
   // gespeichert (auch für alte Nachrichten ohne gespeicherte Anfrage); schon im Admin-Menü entschieden = nichts mehr tun
   if (!(await decideSiteAccess(getPool(), tgId, ctx.match[1] === 'ok'))) {
     await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [[{ text: `${label}: schon entschieden`, callback_data: 'acc:done' }]] } }).catch(() => {});
@@ -432,8 +438,10 @@ account.command('loeschen', (ctx) =>
 
 account.callbackQuery('account:delete', async (ctx) => {
   await ctx.answerCallbackQuery();
-  if (isAdmin(ctx)) return ctx.editMessageText('Das Admin-Konto kann nicht über den Bot gelöscht werden.');
-  await deleteCustomer(getPool(), ctx.customer!.id);
+  // dieselbe Löschung wie auf der Webseite; ist die Person gerade im Chat, merkt es der Chat-Server innerhalb einer Minute
+  const r = await deleteAccount(getPool(), { customerId: ctx.customer!.id }, { by: 'customer', adminId: config.adminId });
+  if (!r.ok && r.reason === 'admin') return ctx.editMessageText('Das Admin-Konto lässt sich nicht löschen.');
+  if (!r.ok && r.reason === 'banned') return ctx.editMessageText(bannedText(r.until));
   await ctx.editMessageText(texts.deleted);
 });
 

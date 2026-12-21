@@ -92,9 +92,11 @@ export async function listCustomers(db: Queryable): Promise<CustomerOverview[]> 
   return rows.map((r) => ({ ...toCustomer(r), created_at: r.created_at, modules: r.modules }));
 }
 
-/** DSGVO: löscht den Kunden samt aller Moduldaten (ON DELETE CASCADE). */
+/**
+ * Löscht den Kunden samt aller Moduldaten (ON DELETE CASCADE). Nur das Bot-Konto: Wer ein Konto ganz löschen will,
+ * nimmt deleteAccount aus @echte-balance/website/account.
+ */
 export async function deleteCustomer(db: Queryable, customerId: number): Promise<void> {
-  await audit(db, null, 'customer', 'account_deleted', { customer_id: customerId });
   await db.query(
     'DELETE FROM core.visitors WHERE telegram_user_id = (SELECT telegram_user_id FROM core.customers WHERE id = $1)',
     [customerId],
@@ -122,13 +124,17 @@ export interface Invite {
 
 export async function createInvite(
   db: Queryable,
-  opts: { note?: string; modules?: Module[]; validDays?: number | null; expiresInDays?: number } = {},
+  opts: {
+    note?: string; modules?: Module[]; validDays?: number | null; expiresInDays?: number;
+    /** Für wen? Dann geht die Einladung beim Löschen des Kontos mit */
+    telegramUserId?: number | null;
+  } = {},
 ): Promise<Invite> {
   const { rows } = await db.query(
-    `INSERT INTO core.invites (code, note, modules, valid_days, expires_at)
-     VALUES ($1, $2, $3, $4, now() + make_interval(days => $5))
+    `INSERT INTO core.invites (code, note, modules, valid_days, expires_at, telegram_user_id)
+     VALUES ($1, $2, $3, $4, now() + make_interval(days => $5), $6)
      RETURNING code, note, modules, valid_days, expires_at`,
-    [generateInviteCode(), opts.note ?? null, opts.modules ?? [], opts.validDays ?? null, opts.expiresInDays ?? 14],
+    [generateInviteCode(), opts.note ?? null, opts.modules ?? [], opts.validDays ?? null, opts.expiresInDays ?? 14, opts.telegramUserId ?? null],
   );
   return rows[0];
 }
@@ -457,13 +463,19 @@ export async function recordGuide(db: Queryable, tg: TelegramIdentity): Promise<
   );
 }
 
-/** DSGVO: Besucher ohne Konto nach `days` Tagen ohne Besuch löschen. */
+/**
+ * DSGVO: Besucher ohne Konto nach `days` Tagen ohne Besuch löschen, dazu Ablehnungen ohne Namen nach 30 Tagen
+ * (bleiben beim Selbstlöschen so lange stehen, siehe deleteAccount in @echte-balance/website/account).
+ */
 export async function pruneVisitors(db: Queryable, days = 90): Promise<number> {
   const r = await db.query(
     `DELETE FROM core.visitors v WHERE v.last_seen_at < now() - make_interval(days => $1)
        AND NOT EXISTS (SELECT 1 FROM core.customers c WHERE c.telegram_user_id = v.telegram_user_id AND c.deleted_at IS NULL)`,
     [days],
   );
+  await db.query(
+    `DELETE FROM core.access_requests WHERE status = 'declined' AND name IS NULL AND username IS NULL
+       AND decided_at <= now() - interval '30 days'`);
   return r.rowCount ?? 0;
 }
 

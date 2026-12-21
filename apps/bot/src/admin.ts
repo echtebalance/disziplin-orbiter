@@ -235,9 +235,9 @@ only.callbackQuery(/^sig:(ok|no):(\d{1,15})$/, async (ctx) => {
   if (r.granted === 'customer' && r.telegramUserId) {
     const { rows } = await getPool().query('SELECT id FROM core.customers WHERE telegram_user_id = $1 AND deleted_at IS NULL', [r.telegramUserId]);
     if (rows[0]) await setUserCommands(ctx.api, Number(rows[0].id), r.telegramUserId).catch(() => {});
-    await ctx.api.sendMessage(r.telegramUserId, '🎉 <b>Danke fürs Eintragen!</b>\nFür dich gratis freigeschaltet: Instagram-Tracker mit KI-Antworten.\nDie neuen Befehle findest du im Menü und unter /hilfe.\nIm Chat bekommst du mit /shop auch einen Trainingsplan und deinen eigenen Gruß gratis.', { parse_mode: 'HTML' }).catch(() => {});
+    await ctx.api.sendMessage(r.telegramUserId, '🎉 <b>Danke fürs Eintragen!</b>\nFür dich gratis freigeschaltet: Instagram-Tracker mit Antwortvorschlägen.\nDie neuen Befehle findest du im Menü und unter /hilfe.\nIm Chat bekommst du mit /shop auch deinen eigenen Gruß gratis.', { parse_mode: 'HTML' }).catch(() => {});
   } else if (link && r.telegramUserId) {
-    await ctx.api.sendMessage(r.telegramUserId, '🎉 <b>Danke fürs Eintragen!</b>\nDu bekommst die Extras gratis. Tippe auf den Button, um loszulegen.\nIm Chat bekommst du mit /shop auch einen Trainingsplan und deinen eigenen Gruß gratis.', {
+    await ctx.api.sendMessage(r.telegramUserId, '🎉 <b>Danke fürs Eintragen!</b>\nDu bekommst die Extras gratis. Tippe auf den Button, um loszulegen.\nIm Chat bekommst du mit /shop auch deinen eigenen Gruß gratis.', {
       parse_mode: 'HTML', reply_markup: new InlineKeyboard().url('🚀 Jetzt starten', link),
     }).catch(() => {});
   } else if (link) {

@@ -5,6 +5,7 @@
   "description": "Platzhalter: die Webseite (Anmeldung, Postfach, News, Zugangscodes) ist nicht Teil dieses Repos",
   "exports": {
     "./access-codes": "./src/access-codes.ts",
+    "./account": "./src/account.ts",
     "./auth": "./src/auth.ts",
     "./mail": "./src/mail.ts",
     "./site": "./src/site.ts"

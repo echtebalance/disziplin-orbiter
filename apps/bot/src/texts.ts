@@ -19,7 +19,7 @@ export const texts = {
     `Willkommen bei <b>echte BΛLΛNCΣ</b>, ${name}! 💜\n\n` +
     `Ich bin der <b>BΛLΛNCΣ - Orbiter</b>, dein kostenloser Aufgabenplaner und persönlicher Assistent, rund um die Uhr für dich da. Disziplin baust du dir jeden Tag selbst, Schritt für Schritt. ` +
     `Genau dafür bin ich da: Ich erinnere dich, halte dich auf Kurs und zeige dir schwarz auf weiß, ob du durchziehst. ` +
-    `<b>Body · Game · Hustle · Mind</b> - alles in einem Chat, ohne App, ohne Abo, ohne Werbung.\n\n` +
+    `<b>Body · Game · Hustle · Mind</b> - alles in einem Chat. Funktioniert auch 100 % ohne App. Kein Abo, keine Werbung.\n\n` +
     `🏋️ <b>BODY - Training mit Plan</b>\n` +
     `Dein Trainingsplan mit Vorgaben für jeden Satz, Satz für Satz eintragen, „🔁 Wie letztes Mal“ mit einem Tipp, ` +
     `Bestwerte, Körpergewicht und Ausdauer. Zur Trainingszeit klopfe ich an. Ausreden zählen nicht.\n` +
@@ -82,7 +82,7 @@ export const texts = {
       `🧠 <b>Schnellstart Statistik</b>\n\n` +
       `<code>/stats</code> - heute · <code>/stats woche</code> · <code>/stats vorwoche</code> · <code>/stats monat</code>\n` +
       `<code>/stunden woche</code> - Zeit pro Aufgabe\n\n` +
-      `100 % = die Mindestzeit jeder Aufgabe (Training: alle Übungen erledigt). Einzelne Aufgaben dürfen über 100 % gehen, ` +
+      `100 % = die Mindestzeit jeder Aufgabe (Training: alle Übungen oder die volle Zeit, das Bessere zählt; ändern mit /habit wertung). Einzelne Aufgaben dürfen über 100 % gehen, ` +
       `in der Gesamtquote zählt jede höchstens 100 %. Samstags um 20:00 kommt dein Wochenbericht automatisch.`,
   },
 
@@ -202,6 +202,7 @@ export const texts = {
       '/termin Was Datum Uhrzeit · /termine',
       '/erinnerung - Termin-Erinnerungen und Berichte einstellen',
       '/urlaub [Tage] · /frei - Urlaub und freie Tage',
+      '/frei heute | morgen - doch frei bekommen (zurück: /frei heute nicht)',
       '',
       '<b>Training</b>',
       '/modus [plan] [Position] - Plan aktivieren (Zyklus aus Trainings- und Pausentagen)',
@@ -331,13 +332,12 @@ export const texts = {
     `und die Bildunterschrift an den KI-Anbieter gesendet, dessen Schlüssel du hinterlegt hast (z. B. GroqCloud oder Google). ` +
     `Dort gelten deren Datenschutzbedingungen.\n\n` +
     `<b>Wo:</b> auf einem privaten Server in Österreich.\n\n` +
-    `<b>Löschen:</b> /loeschen entfernt dein Konto und alle zugehörigen Daten sofort und endgültig.`,
+    `<b>Löschen:</b> /loeschen entfernt dein Konto und alle zugehörigen Daten sofort und endgültig. In den Sicherungen auf dem Server bleiben sie bis zu 12 Wochen.`,
 
   deleteConfirm:
     `⚠️ <b>Konto wirklich löschen?</b>\n\n` +
     `Alle deine Daten werden sofort und endgültig gelöscht. Das lässt sich nicht rückgängig machen. ` +
-    `Ein neues, leeres Konto kannst du danach jederzeit wieder aktivieren.\n\n` +
-    `💬 <b>Auch dein Chat wird gelöscht:</b> Chatname, Onlinezeit, Platz in der Topliste und alle deine Nachrichten.`,
+    `Ein neues, leeres Konto kannst du danach jederzeit wieder aktivieren.`,
   deleted: 'Dein Konto und alle Daten wurden gelöscht. Mach’s gut! 👋',
   deleteCancelled: 'Abgebrochen, nichts wurde gelöscht.',
 };

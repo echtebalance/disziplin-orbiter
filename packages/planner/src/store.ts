@@ -22,7 +22,11 @@ export interface Habit {
   buttons: number[] | null; // eigene Zeit-Buttons in Minuten
   goal_min: number | null; // Ziel pro Tag (= 100 %), null = Mindestzeit
   on_free_days: boolean | null; // an freien Tagen und im Urlaub: true läuft, false Pause, null = Vorgabe
+  score_by: ScoreBy; // nur Training: was 100 % ergibt
 }
+
+/** Training: null = das Bessere aus Übungen und Zeit (mit eigenem Ziel die Zeit), sonst nur Übungen bzw. nur Zeit */
+export type ScoreBy = 'uebungen' | 'zeit' | null;
 
 /** Was an einem Tag 100 % sind: das eingestellte Ziel, sonst die Mindestzeit */
 export const goalOf = (h: Pick<Habit, 'goal_min' | 'min_min'>) => h.goal_min ?? h.min_min;
@@ -57,12 +61,12 @@ export interface PlannerSettings {
 export const VACATION_OPEN = '9999-12-31';
 
 const HABIT_COLS = `id, key, label, category, min_min, max_min, to_char(start_time, 'HH24:MI') AS start_time,
-  days, remind, active, counts, pos, weekly_goal_min, buttons, goal_min, on_free_days`;
+  days, remind, active, counts, pos, weekly_goal_min, buttons, goal_min, on_free_days, score_by`;
 const toHabit = (r: any): Habit => ({ ...r, id: Number(r.id) });
 
 // Vorlage für neue Nutzer - alles änder- und löschbar.
 // Arbeit standardmäßig Mo-Fr, damit ein Wochensoll (/habit woche arbeit 38,5) auf 5 Tage verteilt wird.
-const DEFAULT_HABITS: Omit<Habit, 'id' | 'start_time' | 'remind' | 'active' | 'pos' | 'weekly_goal_min' | 'buttons' | 'goal_min' | 'on_free_days'>[] = [
+const DEFAULT_HABITS: Omit<Habit, 'id' | 'start_time' | 'remind' | 'active' | 'pos' | 'weekly_goal_min' | 'buttons' | 'goal_min' | 'on_free_days' | 'score_by'>[] = [
   { key: 'arbeit', label: 'Arbeit (Beruf)', category: 'work', min_min: 360, max_min: 540, counts: false, days: [1, 2, 3, 4, 5] },
   { key: 'sidehustle', label: 'Side-Hustle', category: 'hustle', min_min: 60, max_min: 180, counts: true, days: ALL_DAYS },
   { key: 'training', label: 'Training', category: 'habit', min_min: 60, max_min: 120, counts: true, days: ALL_DAYS },
@@ -126,6 +130,40 @@ export async function saveWeekFree(db: Queryable, customerId: number, ws: string
 
 export async function deleteWeekFree(db: Queryable, customerId: number, ws: string) {
   await db.query('DELETE FROM planner.week_free WHERE customer_id = $1 AND week_start = $2', [customerId, ws]);
+}
+
+/**
+ * Einen einzelnen Tag frei nehmen oder zurücknehmen („doch frei bekommen“). Die anderen freien Tage der Woche bleiben:
+ * die Woche bekommt eine Ausnahme aus den bisherigen Tagen und diesem. Ist danach alles wie fest eingestellt, fällt sie weg.
+ */
+export async function setDayFree(db: Queryable, customerId: number, day: string, free: boolean) {
+  const ws = weekStart(day);
+  const fixed = new Set((await getSettings(db, customerId)).free_days);
+  const days = new Set((await getWeekFree(db, customerId, ws)) ?? fixed);
+  if (free) days.add(dowOf(day));
+  else days.delete(dowOf(day));
+  if (days.size === fixed.size && [...days].every((d) => fixed.has(d))) await deleteWeekFree(db, customerId, ws);
+  else await saveWeekFree(db, customerId, ws, [...days].sort());
+}
+
+/**
+ * Feste freie Tage ändern. Spätere Wochen (nach der nächsten) haben nur dann eine Ausnahme, wenn dort einzelne Tage frei
+ * genommen wurden: sie bekommen die neuen festen Tage, die einzelnen Änderungen bleiben. Diese und nächste Woche bleiben
+ * unberührt, dort kann die ganze Woche bewusst eingestellt sein.
+ */
+export async function setFixedFree(db: Queryable, customerId: number, today: string, fixed: number[]) {
+  const old = (await getSettings(db, customerId)).free_days;
+  const { rows } = await db.query('SELECT week_start, days FROM planner.week_free WHERE customer_id = $1 AND week_start > $2', [
+    customerId, addDays(weekStart(today), 7),
+  ]);
+  for (const r of rows as { week_start: string; days: number[] }[]) {
+    const removed = old.filter((d) => !r.days.includes(d));
+    const added = r.days.filter((d) => !old.includes(d));
+    const days = [...new Set([...fixed, ...added])].filter((d) => !removed.includes(d)).sort();
+    if (days.length === fixed.length && days.every((d) => fixed.includes(d))) await deleteWeekFree(db, customerId, r.week_start);
+    else await saveWeekFree(db, customerId, r.week_start, days);
+  }
+  await updateSettings(db, customerId, { free_days: fixed });
 }
 
 /** Freie Tage der Woche, in der `day` liegt (Sonderregel der Woche oder feste freie Tage). */
@@ -218,12 +256,22 @@ export async function createHabit(
 }
 
 type HabitPatch = Partial<
-  Pick<Habit, 'label' | 'category' | 'min_min' | 'max_min' | 'start_time' | 'days' | 'remind' | 'active' | 'counts' | 'weekly_goal_min' | 'buttons' | 'goal_min' | 'on_free_days'>
+  Pick<Habit, 'label' | 'category' | 'min_min' | 'max_min' | 'start_time' | 'days' | 'remind' | 'active' | 'counts' | 'weekly_goal_min' | 'buttons' | 'goal_min' | 'on_free_days' | 'score_by'>
 >;
 
 export async function updateHabit(db: Queryable, customerId: number, id: number, patch: HabitPatch) {
   const cols = Object.keys(patch) as (keyof HabitPatch)[];
   if (!cols.length) return;
+  // Nach einer Pause wieder an: den Tag merken, damit die Pause nicht als „so oft offen“ zählt (missedBefore im Kalender)
+  if (patch.active === true) {
+    await db.query(
+      `INSERT INTO core.notification_log (customer_id, kind, ref)
+       SELECT h.customer_id, 'habit_resumed', h.id || ':' || to_char(now() AT TIME ZONE c.timezone, 'YYYY-MM-DD')
+       FROM planner.habits h JOIN core.customers c ON c.id = h.customer_id
+       WHERE h.customer_id = $1 AND h.id = $2 AND NOT h.active ON CONFLICT DO NOTHING`,
+      [customerId, id],
+    );
+  }
   await db.query(
     `UPDATE planner.habits SET ${cols.map((c, i) => `${c} = $${i + 3}`).join(', ')} WHERE customer_id = $1 AND id = $2`,
     [customerId, id, ...cols.map((c) => patch[c])],

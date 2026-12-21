@@ -72,3 +72,17 @@ test('Power-Satz: + verbindet mit der Übung davor, hin und zurück gleich', () 
   // + in der ersten Zeile eines Tages hat keine Übung davor
   assert.equal(parsePlanText('Tag 1\n+ Bankdrücken').days[0]!.exercises[0]!.linkNext, undefined);
 });
+
+test('L+R: (LR) und Schreibweisen, hin und zurück gleich', () => {
+  const p = parsePlanText('Plan: X\nTag 1: A\nSeitbeugen (LR): 3x15 @ 16kg\nAusfallschritte (KG) (L+R): 3x10\nRudern einarmig (je Seite): 3x12 @ 30kg\nKniebeugen: 3x10 @ 80kg\n', 'x');
+  const ex = p.days[0]!.exercises;
+  assert.deepEqual(ex.map((e) => [e.name, e.bodyweight, !!e.bothSides]), [
+    ['Seitbeugen', false, true], ['Ausfallschritte', true, true], ['Rudern einarmig', false, true], ['Kniebeugen', false, false],
+  ]);
+  assert.match(formatPlanText(p), /^Seitbeugen \(LR\): 3x15 @ 16kg$/m);
+  assert.match(formatPlanText(p), /^Ausfallschritte \(KG\) \(LR\): 3x10$/m);
+  assert.deepEqual(parsePlanText(formatPlanText(p), 'x').days, p.days);
+  // eigener Name mit Klammer bleibt beim Export und Import erhalten
+  const own = { name: 'X', trainDays: 1, restDays: 1, days: [{ name: 'A', exercises: [{ name: 'Rudern einarmig (je Seite)', bodyweight: false, targets: [], bothSides: true }] }] };
+  assert.deepEqual(parsePlanText(formatPlanText(own), 'x').days, own.days);
+});

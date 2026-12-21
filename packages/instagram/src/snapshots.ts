@@ -7,6 +7,12 @@ export const KEEP_SNAPSHOTS = 10; // ältere Exporte werden gelöscht (Datenspar
 
 // ---------- Konto ----------
 
+/** Nur nachsehen, nichts anlegen (für Abfragen, die oft laufen) */
+export async function findAccount(db: Queryable, customerId: number): Promise<number | null> {
+  const { rows } = await db.query('SELECT id FROM instagram.accounts WHERE customer_id = $1 ORDER BY id LIMIT 1', [customerId]);
+  return rows[0] ? Number(rows[0].id) : null;
+}
+
 /** Das Instagram-Konto eines Kunden; wird beim ersten Upload angelegt. */
 export async function getOrCreateAccount(db: Queryable, customerId: number): Promise<number> {
   const found = await db.query('SELECT id FROM instagram.accounts WHERE customer_id = $1 ORDER BY id LIMIT 1', [

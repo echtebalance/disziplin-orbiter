@@ -5,23 +5,61 @@ import type { Queryable } from '@echte-balance/db';
 import { withTransaction } from '@echte-balance/db';
 import { extractFromZip, mergeLists, parseListJson, kindOfFile, zipDate, dateFromName, ExportError } from './export-parser.ts';
 import {
-  activeMarks, cleanupStats, followerChanges, getOrCreateAccount, importSnapshot, listPending, markCleanup, openNonFollowers, restartCleanup,
+  activeMarks, cleanupStats, findAccount, followerChanges, getOrCreateAccount, importSnapshot, listPending, markCleanup, openNonFollowers, restartCleanup,
   restartableMarks, savePending, takePending, undoCleanup, unfollowedToday, type CleanupStatus, type ImportResult,
 } from './snapshots.ts';
-import { getApiAccount, unansweredComments } from './comments.ts';
+import { getApiAccount, neglectedCommenters, topCommenters, unansweredCount } from './comments.ts';
+import { neglectRules } from './tracker.ts';
 
 export const DAILY_LIMIT = 20;
 
-/**
- * Für „Heute im Bot“ (🤖 auf der Seite, docs/WUNSCHLISTE_DEZ_2_ENTWURF.md, Nr. 5): heute entfolgt und noch offen
- * (nur mit importiertem Export), unbeantwortete Kommentare (nur mit verbundenem Tracker, aus der Datenbank, ohne Abruf).
- */
-export async function trackerToday(db: Queryable, customerId: number, timezone: string, comments: boolean) {
-  const id = await getOrCreateAccount(db, customerId);
-  const s = await cleanupStats(db, id);
-  const unfollow = s.importedAt ? { today: await unfollowedToday(db, id, timezone), open: s.candidates } : null;
-  const unanswered = comments && (await getApiAccount(db, id)) ? (await unansweredComments(db, id, 50)).length : null;
-  return { unfollow, unanswered };
+/** Was der 🤖-Kasten und „Dein Tag“ auf der Startseite zeigen können (docs/DEIN_TAG_ENTWURF.md) */
+export const TODAY_FIELDS = ['habits', 'comments', 'people', 'unfollow'] as const;
+export type TodayField = (typeof TODAY_FIELDS)[number];
+
+export interface TrackerToday {
+  /** was dieses Konto hat: Kommentare und Melden mit verbundenem Tracker, Entfolgen mit importiertem Export */
+  available: TodayField[];
+  /** Instagram ist abgelaufen: die Zahlen stehen still, bis neu verbunden wird */
+  tokenInvalid: boolean;
+  unfollow: { today: number; open: number } | null;
+  comments: { count: number; oldest: string | null } | null;
+  /** wer bei dir kommentiert (wie /status), waiting: wartet schon lange (wie /vergessen) */
+  people: { count: number; waiting: number; top: { username: string; count: number; waiting: boolean }[] } | null;
+}
+
+/** Für den 🤖-Kasten und „Dein Tag“. Alles aus der Datenbank, ohne Abruf bei Meta; berechnet nur, was gezeigt wird (show). */
+export async function trackerToday(db: Queryable, customerId: number, timezone: string, tracker: boolean, show: readonly string[]): Promise<TrackerToday> {
+  const out: TrackerToday = { available: ['habits'], tokenInvalid: false, unfollow: null, comments: null, people: null };
+  const id = await findAccount(db, customerId);
+  if (id === null) return out;
+  const acc = tracker ? await getApiAccount(db, id) : null;
+  if (acc) {
+    out.tokenInvalid = acc.status === 'token_invalid';
+    out.available.push('comments', 'people');
+    if (show.includes('comments')) {
+      const c = await unansweredCount(db, id);
+      out.comments = { count: c.count, oldest: iso(c.oldest) };
+    }
+    if (show.includes('people')) {
+      const { active } = await topCommenters(db, id, 10);
+      const neglected = await neglectedCommenters(db, id, (await neglectRules(db, customerId)).rules);
+      const waiting = new Set(neglected.map((n) => n.username));
+      // wer lange wartet, kann bei älteren Beiträgen kommentiert haben: gehört auch zu „alle“
+      const known = new Set(active.map((a) => a.username));
+      const all = [...active, ...neglected.filter((n) => !known.has(n.username)).map((n) => ({ username: n.username, count: n.n }))];
+      out.people = {
+        count: all.length, waiting: waiting.size,
+        top: all.slice(0, 5).map((a) => ({ username: a.username, count: a.count, waiting: waiting.has(a.username) })),
+      };
+    }
+  }
+  const { rowCount } = await db.query('SELECT 1 FROM instagram.snapshots WHERE account_id = $1 LIMIT 1', [id]);
+  if (rowCount) {
+    out.available.push('unfollow');
+    if (show.includes('unfollow')) out.unfollow = { today: await unfollowedToday(db, id, timezone), open: (await cleanupStats(db, id)).candidates };
+  }
+  return out;
 }
 
 export interface IgOverview {

@@ -5,8 +5,8 @@
 //              Mehr Zeit an einem Tag gleicht weniger an einem anderen derselben Aufgabe aus.
 //   Wochensoll Wochensoll verteilt auf die Tage der Woche, an denen die Aufgabe dran ist
 //              (ohne freie Tage und Urlaub, wenn das Habit dort pausiert).
-//   Training   an Tagen mit Sätzen: abgeschlossene Übungen ÷ Übungen im Plan;
-//              an Tagen ohne Sätze: Zeit (Trainingszeit oder Ausdauer) ÷ Mindestzeit.
+//   Training   das Bessere aus: abgeschlossene Übungen ÷ Übungen im Plan, Zeit (Trainingszeit oder Ausdauer) ÷ Mindestzeit.
+//              Mit eigenem Ziel zählt die Zeit, sobald eine eingetragen ist (docs/TRAINING_UND_KALENDER_WUENSCHE_ENTWURF.md).
 // Gesamtquote: Jede Aufgabe zählt höchstens 100 %, gewichtet nach ihren Tagen. So gleicht
 // eine Aufgabe mit 200 % keine andere aus.
 import type { Queryable } from '@echte-balance/db';
@@ -156,6 +156,7 @@ export async function computeStats(
       missing: 0, minutes: 0, goalMin: 0, pct: null, exDone: 0, exPlanned: 0,
     };
     let score = 0; // Summe der Tageswerte (Training)
+    let cardioOnSetDays = 0; // zählt im Tageswert, aber nicht noch einmal im Zeitvergleich (dort steht Ausdauer eigens)
 
     for (const day of [...allDays].sort()) {
       const log = hl.get(day);
@@ -164,12 +165,19 @@ export async function computeStats(
       if (isTraining(h) && (opts.exercisesByDay || opts.cardioByDay)) {
         const ex = opts.exercisesByDay?.get(day);
         const time = Math.max(logMin, opts.cardioByDay?.get(day) ?? 0); // nicht doppelt zählen
-        // mit eigenem Ziel zählt die Zeit, sobald eine da ist; Sätze nur ohne Zeit (HABIT_ZIEL_ENTWURF 3)
-        if (ex && ex.done > 0 && !(h.goal_min && time > 0)) {
-          const planned = Math.max(ex.planned, ex.done);
-          st.mode = 'exercises';
-          st.exDone += ex.done;
+        const byTime = time > 0 ? (goalOf(h) ? time / goalOf(h) : 1) : 0;
+        const planned = ex ? Math.max(ex.planned, ex.done) : 0;
+        // mit eigenem Ziel zählt die Zeit, sobald eine da ist (HABIT_ZIEL_ENTWURF 3), sonst das Bessere:
+        // wer nicht alle Übungen einträgt, kommt mit der Zeit auf 100 %
+        // Wertung wählbar (score_by): nur Übungen, nur Zeit, sonst das Bessere
+        const by = h.score_by ?? null;
+        const useSets = by !== 'zeit' && !!ex && ex.done > 0 && (by === 'uebungen' || !(h.goal_min && time > 0));
+        if (useSets) {
+          st.exDone += ex.done; // auch wenn an dem Tag die Zeit gewinnt
           st.exPlanned += planned;
+        }
+        if (useSets && (by === 'uebungen' || ex.done / planned >= byTime)) {
+          st.mode = 'exercises';
           score += ex.done / planned;
           st.done++;
           st.entered++;
@@ -177,13 +185,16 @@ export async function computeStats(
           continue;
         }
         if (time > 0) {
-          score += goalOf(h) ? time / goalOf(h) : 1;
+          score += byTime;
           st.done++;
           st.entered++;
           st.minutes += time;
+          if (useSets) cardioOnSetDays += time - logMin;
         } else if (log?.status === 'skipped') {
           st.skipped++;
           st.entered++;
+        } else if (ex?.done && counted) {
+          st.entered++; // nur Zeit zählt, aber Sätze sind da: 0 %, nicht „nicht eingetragen“ (am Ruhetag zählt der Tag gar nicht)
         } else if (!counted) continue;
         continue;
       }
@@ -209,7 +220,7 @@ export async function computeStats(
       st.goalMin = st.planned * goalOf(h);
       st.pct = st.goalMin ? Math.round((st.minutes / st.goalMin) * 100) : null;
     }
-    minutesByCategory[h.category] += st.minutes;
+    minutesByCategory[h.category] += st.minutes - cardioOnSetDays;
 
     if (!h.counts) {
       if (st.done || (h.weekly_goal_min && st.planned)) timeOnly.push(st);

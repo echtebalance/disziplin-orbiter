@@ -139,6 +139,16 @@ export function parseFreeDays(tokens: string[]): number[] | null {
   return sortDays([...set]);
 }
 
+/** "heute", "morgen", "heute nicht", "heute doch nicht" → einzelner Tag; alles andere null */
+export function parseFreeDay(tokens: string[]): { word: 'heute' | 'morgen'; free: boolean } | null {
+  const [word, ...rest] = tokens.map((t) => t.toLowerCase().replace(/[.,;!]/g, '')).filter(Boolean);
+  if (word !== 'heute' && word !== 'morgen') return null;
+  const tail = rest.join(' ');
+  if (['', 'frei', 'doch', 'doch frei'].includes(tail)) return { word, free: true };
+  if (['nicht', 'doch nicht', 'nicht frei', 'doch nicht frei', 'aus'].includes(tail)) return { word, free: false };
+  return null;
+}
+
 export class InputError extends Error {}
 
 /** "/termin Physio 20.10. 14:30", "Zahnarzt morgen 9:00", "Arzt Mittwoch 8:15" */

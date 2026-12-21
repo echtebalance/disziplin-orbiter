@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EXERCISES, findExercise, normName, exerciseText, getExercise } from '../src/exercise-catalog.ts';
+import { EXERCISES, findExercise, normName, exerciseText, getExercise, guessBothSides } from '../src/exercise-catalog.ts';
 import { parseTargets } from '../src/plan-text.ts';
 
 test('Bibliothek: eindeutige Schlüssel und Namen, Vorgaben im Plan-Format', () => {
@@ -28,6 +28,11 @@ test('Übung zu Namen aus Plänen finden', () => {
   assert.equal(findExercise('Kniebeugen schwer')?.key, 'kniebeugen');
   assert.equal(findExercise('Klimmzüge')?.key, 'klimmzuege');
   assert.equal(findExercise('Push Ups')?.key, 'liegestuetz');
+  assert.equal(findExercise('Seitbeuge')?.key, 'seitbeugen');
+  assert.equal(findExercise('Seitlicher Bauch Crunch'), null);
+  assert.equal(findExercise('Seitheben')?.key, 'seitheben');
+  // so sucht /uebung im Bot nach Wortteilen
+  assert.equal(EXERCISES.find((x) => [x.name, ...x.aliases].some((a) => normName(a).includes('bauch')))?.key, 'crunches');
   assert.equal(findExercise('Seilspringen'), null);
   assert.equal(findExercise(''), null);
 });
@@ -37,4 +42,11 @@ test('Erklärung für den Bot', () => {
   assert.match(t, /<b>Plank<\/b>/);
   assert.match(t, /So geht's/);
   assert.match(t, /Empfehlung: 3x60s/);
+});
+
+test('Vorschlag L+R beim Hinzufügen', () => {
+  for (const n of ['Seitbeugen', 'side bends', 'Rudern einarmig', 'Einbeiniges Kreuzheben', 'Bulgarian Split Squats', 'Ausfallschritte je Seite', 'Curls links und rechts']) {
+    assert.equal(guessBothSides(n), true, n);
+  }
+  for (const n of ['Seitheben', 'Seitstütz', 'Kniebeugen', 'Rudern', 'Crunches', 'Bankdrücken', '']) assert.equal(guessBothSides(n), false, n);
 });

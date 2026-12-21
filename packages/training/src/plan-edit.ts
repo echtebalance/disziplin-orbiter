@@ -41,7 +41,9 @@ export function validatePlanInput(raw: any): PlanInputResult {
         }
         targets.push({ weight: weight === null ? null : Math.round(weight * 100) / 100, reps });
       }
-      exercises.push({ name: exName, bodyweight: !!e?.bodyweight, targets, ...(e?.linkNext === true ? { linkNext: true } : {}) });
+      exercises.push({
+        name: exName, bodyweight: !!e?.bodyweight, targets, ...(e?.linkNext === true ? { linkNext: true } : {}), ...(e?.bothSides === true ? { bothSides: true } : {}),
+      });
     }
     const last = exercises[exercises.length - 1];
     if (last) delete last.linkNext; // die letzte Übung hat keine nächste

@@ -3,7 +3,9 @@
 import type { Queryable } from '@echte-balance/db';
 import { norm } from '@echte-balance/planner/time';
 import { cycleInfo, type CycleInfo, type SetRow } from './parse.ts';
+import { bodyShare, exerciseVolume } from './body-share.ts';
 import type { PlanText, TargetSet } from './plan-text.ts';
+import { findExercise, guessBothSides } from './exercise-catalog.ts';
 
 export interface Plan {
   id: number;
@@ -21,6 +23,7 @@ export interface Exercise {
   bodyweight: boolean;
   target: TargetSet[] | null; // Vorgabe je Satz (aus Trainingsplan.txt)
   link_next: boolean; // Power-Satz: mit der nächsten Übung verbunden
+  both_sides: boolean; // links und rechts: Volumen zählt doppelt
 }
 export interface LoggedSet extends SetRow {
   id: number;
@@ -33,7 +36,7 @@ export interface Session {
   planId: number;
   dayIdx: number;
   /** link = mit der nächsten Übung verbunden (Power-Satz, aus dem Plan oder spontan) */
-  ex: { name: string; bw: boolean; target?: TargetSet[] | null; link?: boolean }[];
+  ex: { name: string; bw: boolean; target?: TargetSet[] | null; link?: boolean; lr?: boolean }[]; // lr = links und rechts
   i: number; // aktuelle Übung
   vol: number;
   done: number[]; // abgeschlossene Übungen
@@ -163,7 +166,7 @@ export async function renameDay(db: Queryable, customerId: number, planId: numbe
 
 // ---------- Übungen im Plan ----------
 
-const EX_COLS = 'e.id, e.plan_id, e.day_idx, e.pos, e.name, e.bodyweight, e.target, e.link_next';
+const EX_COLS = 'e.id, e.plan_id, e.day_idx, e.pos, e.name, e.bodyweight, e.target, e.link_next, e.both_sides';
 
 export async function exercises(db: Queryable, planId: number, dayIdx: number): Promise<Exercise[]> {
   const { rows } = await db.query(
@@ -187,11 +190,11 @@ export async function getExercise(db: Queryable, customerId: number, id: number)
 
 export async function addExercise(db: Queryable, customerId: number, planId: number, dayIdx: number, name: string) {
   const { rows } = await db.query(
-    `INSERT INTO training.plan_exercises (plan_id, day_idx, pos, name)
-     SELECT p.id, $3, (SELECT COALESCE(MAX(pos), 0) + 1 FROM training.plan_exercises WHERE plan_id = p.id AND day_idx = $3), $4
+    `INSERT INTO training.plan_exercises (plan_id, day_idx, pos, name, both_sides)
+     SELECT p.id, $3, (SELECT COALESCE(MAX(pos), 0) + 1 FROM training.plan_exercises WHERE plan_id = p.id AND day_idx = $3), $4, $5
      FROM training.plans p WHERE p.id = $2 AND p.customer_id = $1
      RETURNING pos`,
-    [customerId, planId, dayIdx, name],
+    [customerId, planId, dayIdx, name, guessBothSides(name)],
   );
   return rows[0]?.pos as number | undefined;
 }
@@ -210,6 +213,16 @@ export async function toggleBodyweight(db: Queryable, customerId: number, id: nu
     [customerId, id],
   );
   return rows[0]?.bodyweight ?? null;
+}
+
+/** Haken „L+R“ (links und rechts, Volumen doppelt) umschalten. Neuer Wert, null = gibt es nicht */
+export async function toggleBothSides(db: Queryable, customerId: number, id: number): Promise<boolean | null> {
+  const { rows } = await db.query(
+    `UPDATE training.plan_exercises e SET both_sides = NOT e.both_sides FROM training.plans p
+     WHERE e.plan_id = p.id AND p.customer_id = $1 AND e.id = $2 RETURNING e.both_sides`,
+    [customerId, id],
+  );
+  return rows[0]?.both_sides ?? null;
 }
 
 /** Power-Satz: Übung mit der nächsten verbinden oder lösen. Neuer Wert, null = gibt es nicht */
@@ -252,6 +265,9 @@ export async function todayInfo(db: Queryable, customerId: number, st: TrainingS
 
 // ---------- Sätze ----------
 
+/** Zeile aus training.sets: drangehängte Wdh. ohne Gewicht (extra) nur, wenn es welche gibt */
+const setRow = ({ extra, ...r }: any) => ({ ...num(r, 'id'), ...(extra ? { extra: Number(extra) } : {}) });
+
 export async function insertSets(
   db: Queryable,
   customerId: number,
@@ -262,9 +278,9 @@ export async function insertSets(
   const out: LoggedSet[] = [];
   for (const r of rows) {
     const res = await db.query(
-      `INSERT INTO training.sets (customer_id, day, plan_id, day_idx, exercise, weight, reps, sets)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-      [customerId, s.day, s.planId, s.dayIdx, exercise, r.weight, r.reps, r.sets],
+      `INSERT INTO training.sets (customer_id, day, plan_id, day_idx, exercise, weight, reps, sets, extra_reps)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+      [customerId, s.day, s.planId, s.dayIdx, exercise, r.weight, r.reps, r.sets, r.extra ?? null],
     );
     out.push({ ...r, id: Number(res.rows[0].id), day: s.day });
   }
@@ -278,24 +294,101 @@ export async function deleteSet(db: Queryable, customerId: number, id: number) {
 /** Sätze der letzten Einheit dieser Übung vor `before` (im selben Plan). */
 export async function lastSets(db: Queryable, customerId: number, exercise: string, before: string, planId: number) {
   const { rows } = await db.query(
-    `SELECT id, day, weight, reps, sets FROM training.sets
+    `SELECT id, day, weight, reps, sets, extra_reps AS extra FROM training.sets
      WHERE customer_id = $1 AND plan_id = $4 AND lower(exercise) = lower($2) AND day = (
        SELECT max(day) FROM training.sets
        WHERE customer_id = $1 AND plan_id = $4 AND lower(exercise) = lower($2) AND day < $3)
      ORDER BY id`,
     [customerId, exercise, before, planId],
   );
-  return rows.map((r) => num(r, 'id')) as LoggedSet[];
+  return rows.map(setRow) as LoggedSet[];
+}
+
+/** Alle Sätze der letzten Trainingstage dieser Übung vor `before` (im selben Plan), neuester Tag zuerst. */
+export async function recentSets(db: Queryable, customerId: number, exercise: string, before: string, planId: number, days = 4) {
+  const { rows } = await db.query(
+    `SELECT id, day, weight, reps, sets, extra_reps AS extra FROM training.sets
+     WHERE customer_id = $1 AND plan_id = $4 AND lower(exercise) = lower($2) AND day IN (
+       SELECT DISTINCT day FROM training.sets
+       WHERE customer_id = $1 AND plan_id = $4 AND lower(exercise) = lower($2) AND day < $3
+       ORDER BY day DESC LIMIT $5)
+     ORDER BY day DESC, id`,
+    [customerId, exercise, before, planId, days],
+  );
+  const out: { day: string; rows: LoggedSet[] }[] = [];
+  for (const r of rows.map(setRow) as LoggedSet[]) {
+    if (out.at(-1)?.day !== r.day) out.push({ day: r.day, rows: [] });
+    out.at(-1)!.rows.push(r);
+  }
+  return out;
+}
+
+export interface HistoryPoint {
+  day: string;
+  /** bester Satz des Tages: höchstes Gewicht, dann meiste Wdh. */
+  weight: number;
+  reps: number;
+  extra?: number;
+  /** Anzahl Sätze an dem Tag */
+  sets: number;
+  /** kg, bei Körpergewichtsübungen mit dem bewegten Anteil; null = kein Körpergewicht bekannt oder Halteübung */
+  volume: number | null;
+}
+
+/** Entwicklung einer Übung seit `from` (alle Pläne), ein Punkt je Trainingstag, ältester zuerst */
+export async function exerciseHistory(db: Queryable, customerId: number, exercise: string, from: string): Promise<HistoryPoint[]> {
+  // KG-Haken vom Trainingstag des Satzes (Kniebeugen können an Tag 1 ohne und an Tag 2 mit Hantel im Plan stehen), sonst aus dem ganzen Plan; steht die Übung dort nicht mehr (Plan gelöscht, umbenannt), aus einem anderen eigenen Plan.
+  // Körpergewicht: zuletzt bekanntes, vor dem ersten Eintrag das erste (sonst hätte die Linie dort einen Sprung)
+  const { rows } = await db.query(
+    `SELECT s.day, s.weight, s.reps, s.sets, s.extra_reps AS extra,
+       COALESCE((SELECT bool_or(e.bodyweight) FROM training.plan_exercises e
+                 WHERE e.plan_id = s.plan_id AND e.day_idx = s.day_idx AND lower(e.name) = lower(s.exercise)),
+                (SELECT bool_or(e.bodyweight) FROM training.plan_exercises e WHERE e.plan_id = s.plan_id AND lower(e.name) = lower(s.exercise)),
+                (SELECT bool_or(e.bodyweight) FROM training.plan_exercises e JOIN training.plans p ON p.id = e.plan_id
+                 WHERE p.customer_id = $1 AND lower(e.name) = lower(s.exercise))) AS bw,
+       COALESCE((SELECT bool_or(e.both_sides) FROM training.plan_exercises e
+                 WHERE e.plan_id = s.plan_id AND e.day_idx = s.day_idx AND lower(e.name) = lower(s.exercise)),
+                (SELECT bool_or(e.both_sides) FROM training.plan_exercises e WHERE e.plan_id = s.plan_id AND lower(e.name) = lower(s.exercise)),
+                (SELECT bool_or(e.both_sides) FROM training.plan_exercises e JOIN training.plans p ON p.id = e.plan_id
+                 WHERE p.customer_id = $1 AND lower(e.name) = lower(s.exercise)), false) AS lr,
+       COALESCE((SELECT kg FROM training.body_weight w WHERE w.customer_id = $1 AND w.day <= s.day ORDER BY w.day DESC LIMIT 1),
+                (SELECT kg FROM training.body_weight w WHERE w.customer_id = $1 ORDER BY w.day LIMIT 1), 0) AS body
+     FROM training.sets s WHERE s.customer_id = $1 AND lower(s.exercise) = lower($2) AND s.day >= $3
+     ORDER BY s.day, s.id`,
+    [customerId, exercise, from],
+  );
+  const out: HistoryPoint[] = [];
+  const unsure = !!findExercise(exercise)?.bodyweight; // in keinem Plan mehr und laut Katalog Körpergewicht: Volumen unbekannt
+  const held = bodyShare(exercise) === 0; // Halten und Dehnen: kein Volumen statt lauter Nullen
+  const round = (v: number) => Math.round(v * 100) / 100; // ohne Kommareste (3845,9999…)
+  for (const { bw, lr, body, day, extra, ...r } of rows) {
+    const row: SetRow = { weight: Number(r.weight), reps: Number(r.reps), sets: Number(r.sets), ...(extra ? { extra: Number(extra) } : {}) };
+    const vol = (bw ?? unsure) && (held || !(bw && body)) ? null : round(exerciseVolume([row], exercise, !!bw, Number(body), lr ? 2 : 1));
+    const p = out.at(-1);
+    if (p?.day !== day) {
+      out.push({ day, ...row, volume: vol });
+      continue;
+    }
+    p!.sets += row.sets;
+    p!.volume = p!.volume === null || vol === null ? null : round(p!.volume + vol);
+    if ((row.weight - p!.weight || row.reps - p!.reps || (row.extra ?? 0) - (p!.extra ?? 0)) > 0) {
+      p!.weight = row.weight;
+      p!.reps = row.reps;
+      if (row.extra) p!.extra = row.extra;
+      else delete p!.extra;
+    }
+  }
+  return out;
 }
 
 export async function history(db: Queryable, customerId: number, query: string, limit = 12) {
   const { rows } = await db.query(
-    `SELECT id, day, exercise, weight, reps, sets FROM training.sets
+    `SELECT id, day, exercise, weight, reps, sets, extra_reps AS extra FROM training.sets
      WHERE customer_id = $1 AND lower(exercise) LIKE '%' || lower($2) || '%' ESCAPE '\\'
      ORDER BY day DESC, id DESC LIMIT $3`,
     [customerId, query.replace(/[%_\\]/g, (ch) => '\\' + ch), limit],
   );
-  return rows.map((r) => num(r, 'id')) as (LoggedSet & { exercise: string })[];
+  return rows.map(setRow) as (LoggedSet & { exercise: string })[];
 }
 
 /** Pro Tag: abgeschlossene Übungen (mind. ein Satz) und Anzahl der Übungen im Plan für diesen Trainingstag */
@@ -450,8 +543,8 @@ export async function importPlan(db: Queryable, customerId: number, p: PlanText,
     await renameDay(db, customerId, plan.id, d, day.name);
     for (const [i, e] of day.exercises.entries()) {
       await db.query(
-        'INSERT INTO training.plan_exercises (plan_id, day_idx, pos, name, bodyweight, target, link_next) VALUES ($1, $2, $3, $4, $5, $6, $7)',
-        [plan.id, d, i + 1, e.name, e.bodyweight, e.targets.length ? JSON.stringify(e.targets) : null, !!e.linkNext && i < day.exercises.length - 1],
+        'INSERT INTO training.plan_exercises (plan_id, day_idx, pos, name, bodyweight, target, link_next, both_sides) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+        [plan.id, d, i + 1, e.name, e.bodyweight, e.targets.length ? JSON.stringify(e.targets) : null, !!e.linkNext && i < day.exercises.length - 1, !!e.bothSides],
       );
     }
   }
@@ -467,7 +560,9 @@ export async function planAsText(db: Queryable, customerId: number, planId: numb
     const ex = await exercises(db, plan.id, d);
     days.push({
       name: await dayName(db, plan.id, d),
-      exercises: ex.map((e) => ({ name: e.name, bodyweight: e.bodyweight, targets: e.target ?? [], ...(e.link_next ? { linkNext: true } : {}) })),
+      exercises: ex.map((e) => ({
+        name: e.name, bodyweight: e.bodyweight, targets: e.target ?? [], ...(e.link_next ? { linkNext: true } : {}), ...(e.both_sides ? { bothSides: true } : {}),
+      })),
     });
   }
   return { name: plan.name, trainDays: plan.train_days, restDays: plan.rest_days, days, warnings: [] };
@@ -490,11 +585,12 @@ export async function copyPlan(db: Queryable, fromCustomerId: number, planId: nu
 export interface ExerciseOverview {
   name: string;
   lastDay: string;
-  last: { weight: number; reps: number; sets: number };
-  best: { weight: number; reps: number; day: string };
+  /** extra = direkt danach ohne Gewicht, gehört zum selben Satz */
+  last: { weight: number; reps: number; sets: number; extra?: number };
+  best: { weight: number; reps: number; day: string; extra?: number };
   days: number;
   /** bestes Gewicht je Woche (Montag), älteste zuerst; nur Wochen mit Sätzen */
-  weeks: { week: string; weight: number; reps: number }[];
+  weeks: { week: string; weight: number; reps: number; extra?: number }[];
 }
 
 /** Fortschritt pro Übung seit `from` (nur lesen, aus den Sätzen im Bot), zuletzt trainierte oben */
@@ -505,22 +601,22 @@ export async function exerciseOverview(db: Queryable, customerId: number, from: 
        SELECT lower(exercise) AS k, max(day) AS last_day, count(DISTINCT day)::int AS days FROM s GROUP BY 1 ORDER BY max(day) DESC LIMIT $3
      ),
      last AS (
-       SELECT DISTINCT ON (lower(exercise)) lower(exercise) AS k, exercise AS name, weight, reps, sets FROM s
+       SELECT DISTINCT ON (lower(exercise)) lower(exercise) AS k, exercise AS name, weight, reps, sets, extra_reps FROM s
        ORDER BY lower(exercise), day DESC, id DESC
      ),
      best AS (
-       SELECT DISTINCT ON (lower(exercise)) lower(exercise) AS k, weight, reps, day FROM s
-       ORDER BY lower(exercise), weight DESC, reps DESC, day DESC
+       SELECT DISTINCT ON (lower(exercise)) lower(exercise) AS k, weight, reps, extra_reps, day FROM s
+       ORDER BY lower(exercise), weight DESC, reps DESC, extra_reps DESC NULLS LAST, day DESC
      ),
      wk AS (
-       SELECT k, json_agg(json_build_object('week', week, 'weight', weight, 'reps', reps) ORDER BY week) AS weeks FROM (
+       SELECT k, json_agg(json_strip_nulls(json_build_object('week', week, 'weight', weight, 'reps', reps, 'extra', extra_reps)) ORDER BY week) AS weeks FROM (
          SELECT DISTINCT ON (lower(exercise), date_trunc('week', day)) lower(exercise) AS k,
-           to_char(date_trunc('week', day), 'YYYY-MM-DD') AS week, weight, reps
-         FROM s ORDER BY lower(exercise), date_trunc('week', day), weight DESC, reps DESC
+           to_char(date_trunc('week', day), 'YYYY-MM-DD') AS week, weight, reps, extra_reps
+         FROM s ORDER BY lower(exercise), date_trunc('week', day), weight DESC, reps DESC, extra_reps DESC NULLS LAST
        ) w GROUP BY k
      )
-     SELECT ex.k, ex.last_day, ex.days, last.name, last.weight, last.reps, last.sets,
-       best.weight AS best_weight, best.reps AS best_reps, best.day AS best_day, wk.weeks
+     SELECT ex.k, ex.last_day, ex.days, last.name, last.weight, last.reps, last.sets, last.extra_reps,
+       best.weight AS best_weight, best.reps AS best_reps, best.extra_reps AS best_extra, best.day AS best_day, wk.weeks
      FROM ex JOIN last USING (k) JOIN best USING (k) JOIN wk USING (k)
      ORDER BY ex.last_day DESC, ex.k`,
     [customerId, from, limit],
@@ -528,8 +624,8 @@ export async function exerciseOverview(db: Queryable, customerId: number, from: 
   return rows.map((r) => ({
     name: r.name,
     lastDay: r.last_day,
-    last: { weight: Number(r.weight), reps: Number(r.reps), sets: Number(r.sets) },
-    best: { weight: Number(r.best_weight), reps: Number(r.best_reps), day: r.best_day },
+    last: { weight: Number(r.weight), reps: Number(r.reps), sets: Number(r.sets), ...(r.extra_reps ? { extra: Number(r.extra_reps) } : {}) },
+    best: { weight: Number(r.best_weight), reps: Number(r.best_reps), day: r.best_day, ...(r.best_extra ? { extra: Number(r.best_extra) } : {}) },
     days: r.days,
     weeks: r.weeks,
   }));

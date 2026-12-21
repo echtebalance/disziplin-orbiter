@@ -305,6 +305,21 @@ export async function unansweredComments(db: Queryable, accountId: number, limit
   }));
 }
 
+/**
+ * Wie viele Kommentare auf dich warten (alle, ohne Grenze) und seit wann der älteste. Fürs Alter zählen nur Beiträge, die noch
+ * abgeglichen werden: bei älteren merkt der Abgleich eine Antwort nicht mehr, es bliebe sonst für immer dunkelrot.
+ */
+export async function unansweredCount(db: Queryable, accountId: number): Promise<{ count: number; oldest: Date | null }> {
+  const { rows } = await db.query(
+    `SELECT count(*)::int AS n, min(COALESCE(c.commented_at, c.first_seen_at)) FILTER (WHERE c.media_id IN (
+       SELECT media_id FROM instagram.posts WHERE account_id = $1 ORDER BY posted_at DESC NULLS LAST LIMIT ${SYNC_POSTS})) AS oldest
+     FROM instagram.comments c JOIN instagram.posts p ON p.account_id = c.account_id AND p.media_id = c.media_id
+     WHERE c.account_id = $1 AND c.answered_at IS NULL AND NOT c.emoji_only`,
+    [accountId],
+  );
+  return { count: rows[0].n, oldest: rows[0].oldest };
+}
+
 /** Verlauf einer Diskussion bis einschließlich der gegebenen Nachricht (für die KI) */
 export async function threadHistory(db: Queryable, accountId: number, c: OpenComment, own: string, max = 8) {
   if (!c.parentId) return [];

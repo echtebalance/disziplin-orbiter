@@ -5,7 +5,7 @@ import { getNotification, setNotification, type NotificationSetting } from '@ech
 import { createMetaClient, MetaApiError } from './meta-api.ts';
 import {
   apiCallLogger, dismissComment, getApiAccount, listSnoozed, markTokenInvalid, neglectedCommenters, newCommenters,
-  readToken, snooze, syncComments, topCommenters, unansweredComments, unsnooze, NEGLECT_DEFAULTS, SNOOZE_DAYS,
+  readToken, snooze, syncComments, topCommenters, unansweredComments, unansweredCount, unsnooze, NEGLECT_DEFAULTS, SNOOZE_DAYS,
   type ApiAccount, type NeglectRules,
 } from './comments.ts';
 import { getOrCreateAccount, openNonFollowers } from './snapshots.ts';
@@ -100,7 +100,7 @@ export async function trackerView(db: Queryable, customerId: number, opts: Track
     days,
     notify,
   };
-  if (!base.connected) return { ...base, top: [], snoozedCount: 0, snoozed: [], neglected: [], unanswered: [], newcomers: [], commentedNonFollowers: [] };
+  if (!base.connected) return { ...base, top: [], snoozedCount: 0, snoozed: [], neglected: [], unanswered: [], unansweredTotal: 0, newcomers: [], commentedNonFollowers: [] };
 
   const { active, snoozedCount } = await topCommenters(db, id, posts);
   return {
@@ -117,6 +117,8 @@ export async function trackerView(db: Queryable, customerId: number, opts: Track
       commentId: c.commentId, reply: !!c.parentId, username: c.username, text: clip(c.text, 300),
       at: iso(c.commentedAt), permalink: c.permalink, mediaId: c.mediaId, imageText: c.imageText,
     })),
+    // gezeigt werden die 30 neuesten, gezählt alle
+    unansweredTotal: (await unansweredCount(db, id)).count,
     newcomers: (await newCommenters(db, id, days))
       .map((r) => ({ username: r.username, firstAt: iso(r.first_at), count: r.n, followsMe: r.follows_me, iFollow: r.i_follow })),
     commentedNonFollowers: (await openNonFollowers(db, id)).filter((r) => r.commented).map((r) => r.username),

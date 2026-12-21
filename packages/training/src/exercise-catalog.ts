@@ -18,6 +18,8 @@ export interface CatalogExercise {
   level: Level;
   /** Körpergewichtsübung (im Plan „KG“) */
   bodyweight: boolean;
+  /** links und rechts nacheinander (im Plan „L+R“): jeder Satz zählt fürs Volumen doppelt */
+  bothSides?: boolean;
   steps: string[];
   cues: string[];
   easier: string;
@@ -34,6 +36,17 @@ export const EQUIPMENT_LABEL: Record<Equipment, string> = {
 export const LEVEL_LABEL: Record<Level, string> = { 1: 'leicht', 2: 'mittel', 3: 'schwer' };
 
 const ex = (e: CatalogExercise) => e;
+
+/**
+ * Vorschlag für den Haken „L+R“ beim Hinzufügen einer Übung. „Seitheben“ nicht: das ist meist die Schulterübung mit beiden Armen.
+ * Nur ein Vorschlag, im Plan lässt er sich ändern.
+ */
+export function guessBothSides(name: string): boolean {
+  const n = normName(name);
+  if (/\b(einarmig\w*|einbeinig\w*|single ?(arm|leg)|bulgar\w*|seitbeug\w*|side ?bends?)\b|je seite|pro seite|links (und|\+) rechts/.test(n)) return true;
+  const e = findExercise(name);
+  return !!e?.bothSides && [e.name, ...e.aliases].some((a) => normName(a) === n);
+}
 
 export const EXERCISES: CatalogExercise[] = [
   // ---------- Beine & Po ----------
@@ -235,6 +248,13 @@ export const EXERCISES: CatalogExercise[] = [
     steps: ['Auf dem Rücken, Knie angewinkelt, Hände an den Schläfen.', 'Schultern vom Boden rollen, Bauch zusammenziehen.', 'Langsam zurück.'],
     cues: ['Nicht am Kopf ziehen.', 'Kleine Bewegung reicht.'],
     easier: 'Arme nach vorne strecken.', harder: 'Oben kurz halten.', spec: '4x20',
+  }),
+  ex({
+    key: 'seitbeugen', name: 'Seitbeugen', aliases: ['seitbeuge', 'seitliches rumpfheben', 'side bends', 'side bend'], group: 'rumpf',
+    muscles: 'seitlicher Bauch', equipment: 'kurzhantel', level: 1, bodyweight: false, bothSides: true,
+    steps: ['Aufrecht stehen, eine Hantel in einer Hand, die andere Hand an der Hüfte.', 'Oberkörper langsam zur Seite der Hantel neigen.', 'Mit dem seitlichen Bauch wieder aufrichten.', 'Alle Wiederholungen, dann Seite wechseln.'],
+    cues: ['Nur zur Seite, nicht nach vorne oder hinten.', 'Nur eine Hantel, sonst gleicht die zweite das Gewicht aus.'],
+    easier: 'Ohne Gewicht oder mit kleinerem Weg.', harder: 'Schwerere Hantel oder auf der Schrägbank für den Rücken.', spec: '3x12-15',
   }),
 
   // ---------- Beweglichkeit ----------

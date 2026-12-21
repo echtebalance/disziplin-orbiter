@@ -6,7 +6,7 @@ import { getPool, closePool } from '@echte-balance/db';
 import {
   ensureTraining, listPlans, findPlan, addExercise, exercises, moveExercise, getExercise, toggleBodyweight,
   deleteExercise, insertSets, lastSets, history, bodyKg, saveBodyWeight, addCardio, cardioSummary, deleteCardio,
-  updateState, getState, todayInfo, importPlan, planAsText, copyPlan, exerciseOverview, type Session,
+  updateState, getState, todayInfo, importPlan, planAsText, copyPlan, exerciseHistory, exerciseOverview, recentSets, toggleBothSides, type Session,
 } from '../src/store.ts';
 import { parsePlanText, formatPlanText, PLAN_TEMPLATE } from '../src/plan-text.ts';
 
@@ -175,4 +175,107 @@ test('Fortschritt pro Übung: letzter und bester Satz, bestes Gewicht je Woche',
     assert.deepEqual(b.best, { weight: 72.5, reps: 6, day: '2026-11-23' });
     assert.equal(b.days, 2);
     assert.deepEqual(b.weeks, [{ week: '2026-11-16', weight: 70, reps: 8 }, { week: '2026-11-23', weight: 72.5, reps: 6 }]);
+  }));
+
+test('Satz mit Teil ohne Gewicht: Verlauf, Fortschritt, Gleichstand beim besten Satz; alte Sätze unverändert', { skip }, () =>
+  withCustomers(async (c, cid) => {
+    const ins = (day: string, reps: number, extra: number | null) =>
+      c.query("INSERT INTO training.sets (customer_id, day, exercise, weight, reps, sets, extra_reps) VALUES ($1, $2, 'Situps', 15, $3, 1, $4)", [cid, day, reps, extra]);
+    await ins('2026-11-16', 25, 10);
+    await ins('2026-11-17', 25, 25);
+    await ins('2026-11-18', 25, null); // alter Satz: gleich schwer, gleich viele Wdh.
+    await ins('2026-11-19', 20, 100); // mehr drangehängt, aber weniger mit Gewicht
+    const h = await history(c, cid, 'situps');
+    assert.deepEqual(h.map((r) => r.extra), [100, undefined, 25, 10]);
+    assert.ok(!('extra' in h[1]!), 'alter Satz sieht aus wie bisher');
+    const o = (await exerciseOverview(c, cid, '2026-11-01'))[0]!;
+    assert.deepEqual(o.last, { weight: 15, reps: 20, sets: 1, extra: 100 });
+    assert.deepEqual(o.best, { weight: 15, reps: 25, day: '2026-11-17', extra: 25 });
+    assert.deepEqual(o.weeks, [{ week: '2026-11-16', weight: 15, reps: 25, extra: 25 }]);
+  }));
+
+test('Letzte Male: höchstens 4 Tage, nur dieser Plan, nur eigene, neuester zuerst', { skip }, () =>
+  withCustomers(async (c, cid, other) => {
+    await ensureTraining(c, cid);
+    await ensureTraining(c, other);
+    const plan = (await findPlan(c, cid, 'split'))!, second = (await findPlan(c, cid, 'recovery'))!;
+    const add = (who: number, planId: number, day: string, weight: number) =>
+      insertSets(c, who, { day, planId, dayIdx: 0 }, 'Situps', [{ weight, reps: 20, sets: 2 }, { weight: 0, reps: 30, sets: 1 }]);
+    for (const [i, day] of ['2026-12-01', '2026-12-04', '2026-12-07', '2026-12-10', '2026-12-13'].entries()) await add(cid, plan.id, day, 5 + i);
+    await add(cid, second.id, '2026-12-14', 50);
+    await add(other, (await findPlan(c, other, 'split'))!.id, '2026-12-14', 99);
+    await add(cid, plan.id, '2026-12-16', 10); // heute zählt nicht mit
+    const r = await recentSets(c, cid, 'situps', '2026-12-16', plan.id);
+    assert.deepEqual(r.map((d) => [d.day, d.rows.map((x) => [x.weight, x.reps, x.sets])]), [
+      ['2026-12-13', [[9, 20, 2], [0, 30, 1]]], ['2026-12-10', [[8, 20, 2], [0, 30, 1]]],
+      ['2026-12-07', [[7, 20, 2], [0, 30, 1]]], ['2026-12-04', [[6, 20, 2], [0, 30, 1]]],
+    ]);
+  }));
+
+test('Entwicklung einer Übung: bester Satz und Volumen je Tag, mit und ohne KG, nur eigene Daten', { skip }, () =>
+  withCustomers(async (c, cid, other) => {
+    await ensureTraining(c, cid);
+    const plan = (await findPlan(c, cid, 'split'))!;
+    for (const n of ['Situps', 'Bankdrücken']) await addExercise(c, cid, plan.id, 0, n);
+    await toggleBodyweight(c, cid, (await exercises(c, plan.id, 0))[0]!.id);
+    const at = (day: string) => ({ day, planId: plan.id, dayIdx: 0 });
+    await insertSets(c, cid, at('2025-01-01'), 'Bankdrücken', [{ weight: 40, reps: 8, sets: 1 }]); // vor dem Zeitraum
+    await insertSets(c, cid, at('2026-12-01'), 'Bankdrücken', [{ weight: 60, reps: 8, sets: 3 }, { weight: 70, reps: 5, sets: 1 }, { weight: 70, reps: 4, sets: 1 }]);
+    await insertSets(c, cid, at('2026-12-05'), 'bankdrücken', [{ weight: 72.5, reps: 5, sets: 1 }]);
+    await insertSets(c, other, { ...at('2026-12-06'), planId: plan.id }, 'Bankdrücken', [{ weight: 200, reps: 5, sets: 1 }]);
+    assert.deepEqual(await exerciseHistory(c, cid, 'Bankdrücken', '2026-01-01'), [
+      { day: '2026-12-01', weight: 70, reps: 5, sets: 5, volume: 60 * 8 * 3 + 70 * 5 + 70 * 4 },
+      { day: '2026-12-05', weight: 72.5, reps: 5, sets: 1, volume: 362.5 },
+    ]);
+    // Körpergewichtsübung: ohne bekanntes Körpergewicht kein Volumen
+    await insertSets(c, cid, at('2026-12-01'), 'Situps', [{ weight: 0, reps: 40, sets: 1 }, { weight: 15, reps: 25, sets: 1, extra: 25 }, { weight: 15, reps: 25, sets: 1 }]);
+    const one = { day: '2026-12-01', weight: 15, reps: 25, extra: 25, sets: 3 };
+    assert.deepEqual(await exerciseHistory(c, cid, 'Situps', '2026-01-01'), [{ ...one, volume: null }]);
+    // erstes Körpergewicht erst später eingetragen: gilt auch für die Tage davor
+    await saveBodyWeight(c, cid, '2026-12-03', 80);
+    assert.deepEqual(await exerciseHistory(c, cid, 'Situps', '2026-01-01'), [{ ...one, volume: 52 * 40 + 2975 + 67 * 25 }]);
+    assert.deepEqual(await exerciseHistory(c, cid, 'Gibt es nicht', '2026-01-01'), []);
+    // Plan gelöscht: der KG-Haken kommt aus einem anderen eigenen Plan, sonst ist das Volumen bei Körpergewichtsübungen unbekannt
+    await insertSets(c, cid, at('2026-12-07'), 'Klimmzüge', [{ weight: 0, reps: 10, sets: 1 }]);
+    await c.query('DELETE FROM training.plans WHERE id = $1', [plan.id]);
+    assert.equal((await exerciseHistory(c, cid, 'Klimmzüge', '2026-01-01'))[0]!.volume, null);
+    const second = (await findPlan(c, cid, 'recovery'))!;
+    await addExercise(c, cid, second.id, 0, 'Klimmzüge');
+    await toggleBodyweight(c, cid, (await exercises(c, second.id, 0))[0]!.id);
+    assert.equal((await exerciseHistory(c, cid, 'Klimmzüge', '2026-01-01'))[0]!.volume, 760);
+    assert.equal((await exerciseHistory(c, cid, 'Bankdrücken', '2026-01-01'))[1]!.volume, 362.5);
+    // KG-Haken gilt für den Trainingstag: Kniebeugen ohne Hantel an Tag 1, mit Hantel an Tag 2
+    await addExercise(c, cid, second.id, 0, 'Kniebeugen');
+    await toggleBodyweight(c, cid, (await exercises(c, second.id, 0)).find((e) => e.name === 'Kniebeugen')!.id);
+    await addExercise(c, cid, second.id, 1, 'Kniebeugen');
+    await insertSets(c, cid, { day: '2026-12-07', planId: second.id, dayIdx: 0 }, 'Kniebeugen', [{ weight: 0, reps: 10, sets: 1 }]);
+    await insertSets(c, cid, { day: '2026-12-08', planId: second.id, dayIdx: 1 }, 'Kniebeugen', [{ weight: 100, reps: 5, sets: 5 }]);
+    assert.deepEqual((await exerciseHistory(c, cid, 'Kniebeugen', '2026-01-01')).map((p) => p.volume), [720, 2500]);
+    // Halteübung: kein Volumen
+    await addExercise(c, cid, second.id, 0, 'Plank');
+    await toggleBodyweight(c, cid, (await exercises(c, second.id, 0)).find((e) => e.name === 'Plank')!.id);
+    await insertSets(c, cid, { day: '2026-12-07', planId: second.id, dayIdx: 0 }, 'Plank', [{ weight: 0, reps: 60, sets: 3 }]);
+    assert.equal((await exerciseHistory(c, cid, 'Plank', '2026-01-01'))[0]!.volume, null);
+  }));
+
+test('L+R: Haken umschalten, Vorschlag beim Hinzufügen, Export, Kopie und Volumen im Verlauf', { skip }, () =>
+  withCustomers(async (c, cid, other) => {
+    await ensureTraining(c, cid);
+    const plan = (await findPlan(c, cid, 'split'))!;
+    for (const n of ['Seitbeugen', 'Seitheben']) await addExercise(c, cid, plan.id, 0, n);
+    const [side, raise] = (await exercises(c, plan.id, 0)).slice(-2);
+    assert.deepEqual([side!.both_sides, raise!.both_sides], [true, false], 'Vorschlag nach Namen');
+    assert.equal(await toggleBothSides(c, cid, raise!.id), true);
+    assert.equal(await toggleBothSides(c, cid, raise!.id), false);
+    assert.equal(await toggleBothSides(c, other, side!.id), null, 'fremde Übung');
+    const text = (await planAsText(c, cid, plan.id))!;
+    assert.equal(text.days[0]!.exercises.find((e) => e.name === 'Seitbeugen')?.bothSides, true);
+    assert.equal(text.days[0]!.exercises.find((e) => e.name === 'Seitheben')?.bothSides, undefined);
+    const copy = await copyPlan(c, cid, plan.id, other);
+    assert.equal((await exercises(c, copy.id, 0)).find((e) => e.name === 'Seitbeugen')?.both_sides, true);
+
+    await insertSets(c, cid, { day: '2026-12-01', planId: plan.id, dayIdx: 0 }, 'Seitbeugen', [{ weight: 16, reps: 15, sets: 3 }]);
+    assert.equal((await exerciseHistory(c, cid, 'Seitbeugen', '2026-01-01'))[0]!.volume, 2 * 16 * 15 * 3);
+    await toggleBothSides(c, cid, side!.id);
+    assert.equal((await exerciseHistory(c, cid, 'Seitbeugen', '2026-01-01'))[0]!.volume, 16 * 15 * 3, 'rechnet mit dem heutigen Haken');
   }));

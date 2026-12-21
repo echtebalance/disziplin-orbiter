@@ -26,6 +26,8 @@ export interface PlanTextExercise {
   targets: TargetSet[];
   /** Power-Satz: mit der nächsten Übung verbunden */
   linkNext?: boolean;
+  /** links und rechts (L+R): Volumen zählt doppelt */
+  bothSides?: boolean;
 }
 export interface PlanTextDay {
   name: string;
@@ -134,6 +136,12 @@ export function parsePlanText(text: string, fallbackName = 'Importierter Plan'):
       bodyweight = true;
       return ' ';
     }).trim();
+    let bothSides = false;
+    // nur ganz am Ende: so bleibt „Rudern einarmig (je Seite)“ beim Export und Import gleich, weg kommt nur das angehängte (LR)
+    exName = exName.replace(/\s*[([](lr|l\s*\+\s*r|links\s*(?:\+|und)\s*rechts|je\s*seite)[)\]]\s*$/i, () => {
+      bothSides = true;
+      return ' ';
+    }).trim();
     if (!exName) return;
     const parsed = parseTargets(spec);
     if (!parsed) {
@@ -143,7 +151,9 @@ export function parsePlanText(text: string, fallbackName = 'Importierter Plan'):
     if (day.exercises.length >= LIMITS.exercisesPerDay) throw new PlanTextError(`Maximal ${LIMITS.exercisesPerDay} Übungen pro Tag (${day.name}).`);
     const prev = day.exercises[day.exercises.length - 1];
     if (plus && prev) prev.linkNext = true;
-    day.exercises.push({ name: exName.slice(0, LIMITS.exercise), bodyweight: bodyweight || !!parsed?.bodyweight, targets: parsed?.targets ?? [] });
+    day.exercises.push({
+      name: exName.slice(0, LIMITS.exercise), bodyweight: bodyweight || !!parsed?.bodyweight, targets: parsed?.targets ?? [], ...(bothSides ? { bothSides: true } : {}),
+    });
   });
 
   const used = days.filter((d) => d.exercises.length);
@@ -178,7 +188,7 @@ export function formatTargets(targets: TargetSet[], bodyweight = false): string 
 export function formatPlanText(plan: { name: string; trainDays: number; restDays: number; days: PlanTextDay[] }): string {
   const out = [
     `# Trainingsplan für BΛLΛNCΣ - anpassen und als Datei an den Bot schicken.`,
-    `# Format: Gewicht x Wdh. je Satz (60kg x 10, 70kg x 8) oder Sätze x Wdh. @ Gewicht (3x10 @ 24kg); (KG) = Körpergewicht`,
+    `# Format: Gewicht x Wdh. je Satz (60kg x 10, 70kg x 8) oder Sätze x Wdh. @ Gewicht (3x10 @ 24kg); (KG) = Körpergewicht; (LR) = links und rechts, Volumen doppelt`,
     `# + vor einer Übung = Power-Satz mit der Übung davor`,
     '',
     `Plan: ${plan.name}`,
@@ -189,14 +199,14 @@ export function formatPlanText(plan: { name: string; trainDays: number; restDays
     d.exercises.forEach((e, j) => {
       const t = formatTargets(e.targets, e.bodyweight);
       const plus = j > 0 && d.exercises[j - 1]!.linkNext ? '+ ' : '';
-      out.push(`${plus}${e.name}${e.bodyweight ? ' (KG)' : ''}${t ? `: ${t}` : ''}`);
+      out.push(`${plus}${e.name}${e.bodyweight ? ' (KG)' : ''}${e.bothSides ? ' (LR)' : ''}${t ? `: ${t}` : ''}`);
     });
   });
   return out.join('\n') + '\n';
 }
 
 export const PLAN_TEMPLATE = `# Trainingsplan für BΛLΛNCΣ - einfach anpassen und als Datei an den Bot schicken.
-# Alles hinter # wird ignoriert.
+# Alles hinter # wird ignoriert. (LR) hinter dem Namen = links und rechts: Wdh. je Seite, Volumen zählt doppelt.
 
 Plan: 3er-Split
 Zyklus: 3 1                                     # 3 Trainingstage, danach 1 Tag Pause

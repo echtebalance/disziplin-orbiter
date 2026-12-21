@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseSets, parseKg, cycleInfo, volume, fmtRows } from '../src/parse.ts';
+import { parseSets, parseKg, cycleInfo, extraError, volume, fmtRows } from '../src/parse.ts';
 
 test('Satz-Eingabe in allen Formen', () => {
   assert.deepEqual(parseSets('75x8'), { rows: [{ weight: 75, reps: 8, sets: 1 }] });
@@ -33,6 +33,35 @@ test('Zyklus: 3er Split (3+1) und Recovery (1+1)', () => {
 
 test('Volumen mit Körpergewicht', () => {
   assert.equal(volume([{ weight: 60, reps: 8, sets: 3 }]), 1440);
-  assert.equal(volume([{ weight: 0, reps: 10, sets: 2 }], 80), 1600); // Klimmzüge mit 80 kg
+  assert.equal(volume([{ weight: 0, reps: 10, sets: 2 }], 80), 1600);
   assert.equal(fmtRows([{ weight: 0, reps: 12, sets: 3 }, { weight: 22.5, reps: 8, sets: 1 }]), 'Körpergewicht × 12 × 3 · 22,5 kg × 8');
+});
+
+test('Ein Satz mit und direkt danach ohne Gewicht: Eingabe', () => {
+  const one = { weight: 15, reps: 25, sets: 1, extra: 25 };
+  for (const t of ['15x25+25', '15 x 25 + 25', '15kg x 25 + 25', '15x25+0x25', '15x25 + 0 kg x 25', '15 25+25']) assert.deepEqual(parseSets(t), { rows: [one] }, t);
+  assert.deepEqual(parseSets('15 25+25 3'), { rows: [{ ...one, sets: 3 }] });
+  assert.deepEqual(parseSets('15x25+0x25 3'), { rows: [{ ...one, sets: 3 }] });
+  assert.deepEqual(parseSets('60x8x3'), { rows: [{ weight: 60, reps: 8, sets: 3 }] });
+  assert.deepEqual(parseSets('17,5x20+10, 0x30'), { rows: [{ weight: 17.5, reps: 20, sets: 1, extra: 10 }, { weight: 0, reps: 30, sets: 1 }] });
+  assert.ok('error' in (parseSets('15x25+0') ?? {}));
+  assert.ok('error' in (parseSets('15x25+500') ?? {}));
+  for (const t of ['15x25+', '15x25+10x25', '15x25+20x3', '17,5+25', '15+15x25', '+25']) assert.equal(parseSets(t), null, t);
+});
+
+test('Ein Satz mit und ohne Gewicht: nur Körpergewichtsübungen und nur nach Zusatzgewicht', () => {
+  const rows = [{ weight: 15, reps: 25, sets: 1, extra: 25 }];
+  assert.equal(extraError(rows, true), null);
+  assert.match(extraError(rows, false)!, /nur bei Körpergewichtsübungen/);
+  assert.match(extraError([{ ...rows[0]!, weight: 0 }], true)!, /Zusatzgewicht/);
+  assert.equal(extraError([{ weight: 60, reps: 8, sets: 3 }], false), null);
+});
+
+test('Ein Satz mit und ohne Gewicht: Anzeige und Volumen', () => {
+  const r = { weight: 15, reps: 25, sets: 1, extra: 25 };
+  assert.equal(fmtRows([r]), '15 kg × 25 + 25 ohne');
+  assert.equal(fmtRows([{ ...r, sets: 3 }]), '(15 kg × 25 + 25 ohne) × 3');
+  assert.equal(volume([r], 80), 4375); // (80 + 15) × 25 + 80 × 25
+  assert.equal(volume([{ ...r, sets: 3 }], 80), 3 * 4375);
+  assert.equal(volume([r]), 375); // ohne Körpergewicht zählt nur das Zusatzgewicht
 });

@@ -5,7 +5,20 @@ All notable changes to **BΛLΛNCΣ - Orbiter**. Newest first.
 
 ## Unveröffentlicht
 
+### Neu
+- **Training: ein Satz mit und direkt danach ohne Gewicht** bei Körpergewichtsübungen (`15x25+25`), zählt als ein Satz.
+- **„Satz N bisher“**: Beim Training zeigt der Bot, was man in den letzten Trainings bei genau diesem Satz geschafft hat.
+- **Körpergewichtsübungen** rechnen fürs Volumen mit dem bewegten Teil des Körpers (z. B. Situps Oberkörper, Klimmzüge fast alles, Halten zählt nicht).
+- **L+R (links und rechts)**: Knopf „☐ L+R“ im Plan-Tag und `(LR)` im Textformat. Wiederholungen je Seite eintragen, fürs Volumen zählt der Satz doppelt und bleibt ein Satz. Bei Namen wie „einarmig“ oder „Seitbeugen“ ist der Haken schon gesetzt.
+- **Training-Wertung wählbar** mit `/habit wertung training beides|übungen|zeit`: 100 % über alle Übungen, über die Zeit oder das Bessere von beiden (Standard). Mit der Zeit kommt man auf 100 %, auch wenn nicht jede Übung eingetragen ist.
+- Neue Übung **Seitbeugen** im Katalog (`/uebung`).
+- `/loeschen` löscht auch Einladungen, die für die Person waren.
+
+Neue Datenbank-Migrationen: `066_konto_loeschen.sql`, `067_satz_ohne_gewicht.sql`, `068_links_rechts_und_wertung.sql` (`npm run db:migrate`).
+
 ### Geändert
+- Unbeantwortete Instagram-Kommentare werden vollständig gezählt (bisher höchstens 50); gezeigt werden weiter die neuesten.
+- Willkommenstexte nach dem Freischalten: „Antwortvorschläge“ statt „KI-Antworten“, kein Trainingsplan mehr im Chat-Shop.
 - Anmeldung im Browser (nur mit der Webseite): Nach „✅ Ja, das bin ich“ sagt der Bot passend, wie es zurück zur Seite geht – im Browser, im Browser von Instagram oder in der App vom Homebildschirm – und schickt einen Code zum Abtippen mit, falls die Seite nicht von selbst weitergeht. Ältere Knöpfe funktionieren weiter.
 - „🌐 Jetzt reinkommen“ nach dem Reinlassen führt über die Anmeldeseite.
 - Der Wochenbericht endet wieder wie vorher, ohne Link zu GitHub.

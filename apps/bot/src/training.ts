@@ -15,20 +15,21 @@ import { config, linkFor } from './config.ts';
 import { texts } from './texts.ts';
 import { ensurePlanner, findHabit, goalOf } from '@echte-balance/planner/store';
 import {
-  cycleInfo, ddmm, fmtKg, fmtRows, fmtSet, fmtW, parseKg, parseSets, type SetRow,
+  cycleInfo, ddmm, extraError, fmtKg, fmtRows, fmtSet, fmtW, parseKg, parseSets, type SetRow,
 } from '@echte-balance/training/parse';
 import {
   addCardio, addExercise, bodyKg, cardioDayTotal, createPlan, dayLabel, deleteCardio, deletePlan, deleteExercise,
   ensureTraining, exercises, findPlan, getCardio, getExercise, getPlan, getState, history,
   lastSets, listPlans, moveExercise, recentBodyWeights, recentCardio, renameDay, saveBodyWeight,
-  todayInfo, toggleBodyweight, toggleLinkNext, updateState, type Plan, type Session, type TrainingState,
+  todayInfo, toggleBodyweight, toggleBothSides, toggleLinkNext, updateState, type Plan, type Session, type TrainingState,
 } from '@echte-balance/training/store';
 import { esc, type BotContext } from './context.ts';
 import {
-  addRows, advance as advanceSession, beginSession as startSession, durationChoices, finish as finishSession, goTo, groupOf, lastFor,
-  nextInGroup, powerNext, saveDuration, setCount, setLink, setPowerAuto, singleSets, targetRows, undoLast,
+  addRows, advance as advanceSession, beginSession as startSession, copyRows, durationChoices, finish as finishSession, goTo, groupOf, lastFor,
+  nextInGroup, powerNext, recentFor, saveDuration, setCount, setLink, setPowerAuto, singleSets, targetRows, undoLast,
 } from '@echte-balance/training/session';
-import { bumpKg, bumpReps, suggestSet, type OneSet } from '@echte-balance/training/suggest';
+import { shareText } from '@echte-balance/training/body-share';
+import { bumpKg, bumpReps, sameSet, suggestSet, type OneSet } from '@echte-balance/training/suggest';
 
 export const training = new Composer<BotContext>();
 
@@ -54,6 +55,12 @@ async function nextSet(cid: number, s: Session, i: number): Promise<OneSet | nul
   const ex = s.ex[i]!;
   const last = singleSets(await lastSets(getPool(), cid, ex.name, s.day, s.planId));
   return suggestSet(last, singleSets(s.log[i]), singleSets(targetRows(ex.target, ex.bw)));
+}
+/** „Satz 4 bisher: 18.12. 15 kg × 20 · …“: der nächste Satz an den letzten Trainingstagen in diesem Plan; leer = noch keiner */
+async function sameSetLine(cid: number, s: Session): Promise<string> {
+  const k = setCount(s, s.i);
+  const past = sameSet(await recentFor(getPool(), cid, s), k);
+  return past.length ? `📅 Satz ${k + 1} bisher: ${past.map((p) => `${ddmm(p.day)} ${fmtSet({ ...p.set, sets: 1 })}`).join(' · ')}\n` : '';
 }
 /** Gewicht auf dem Knopf: bei Körpergewichtsübungen das Zusatzgewicht */
 const kgLabel = (w: number, bw: boolean) => (bw ? (w ? `+${fmtKg(w)} kg` : 'ohne Gewicht') : `${fmtKg(w)} kg`);
@@ -129,14 +136,17 @@ async function promptText(cid: number, s: Session): Promise<string> {
     : '';
   return (
     `🏋️ <b>${esc(plan ? await dayLabel(getPool(), plan, s.dayIdx) : 'Training')}</b> · Übung ${s.i + 1}/${s.ex.length}\n<b>${esc(ex.name)}</b>\n` + power +
-    (ex.bw ? `🧍 Körpergewichtsübung: nur das <i>Zusatzgewicht</i> eintragen (0 = ohne)\n${kg ? '' : '⚠️ Noch kein Körpergewicht: /gewicht 82,5\n'}` : '') +
+    (ex.bw ? `🧍 Körpergewichtsübung: nur das <i>Zusatzgewicht</i> eintragen (0 = ohne)\n⚖️ ${shareText(ex.name, kg)}\n${kg ? '' : '⚠️ Noch kein Körpergewicht: /gewicht 82,5\n'}` : '') +
+    (ex.lr ? '↔ Links und rechts: Wiederholungen <i>je Seite</i> eintragen, das Volumen zählt doppelt\n' : '') +
     (ex.target?.length ? `📋 Vorgabe: ${esc(formatTargets(ex.target, ex.bw))}\n` : '') +
     (last.length ? `Letztes Mal (${ddmm(last[0]!.day)}): ${fmtRows(last)}\n` : '') +
     (cur.length ? `Heute bisher: ${fmtRows(cur)}\n` : '') +
+    (await sameSetLine(cid, s)) +
     ((await nextSet(cid, s, s.i))
       ? `\n➡️ Satz ${nr + 1}: Knopf ✅ tippen (mit ± anpassen) oder <code>75x8</code> schicken\n`
       : `\n➡️ Satz ${nr + 1}: einfach <code>75x8</code> schicken (Gewicht x Wdh.)\n`) +
     'Mehrere auf einmal: <code>75x8, 80x8</code> oder <code>60 8 3</code>\n' +
+    (ex.bw ? 'Direkt danach ohne Gewicht weiter: <code>15x25+25</code> (zählt als ein Satz)\n' : '') +
     (g.length > 1 ? 'Mit ⇄ wechselst du im Power-Satz.' : 'Power-Satz: 🔗 verbindet mit der nächsten Übung, 🔀 wechselt frei.')
   );
 }
@@ -152,10 +162,16 @@ async function promptKb(cid: number, s: Session, pick?: OneSet): Promise<InlineK
     const no = setCount(s, i) + 1;
     const { weight: w, reps: r } = sug;
     const bw = s.ex[i]!.bw;
-    const cb = (kind: string, ww: number, rr: number) => `tr:${kind}:${i}:${no}:${ww}:${rr}`;
-    kb.text(`✅ Satz ${no}: ${kgLabel(w, bw)} × ${r}`, cb('ns', w, r)).row();
+    // Körpergewichtsübung mit Zusatzgewicht: direkt danach ohne Gewicht weiter, zählt als derselbe Satz
+    const x = bw && w > 0 ? sug.extra : undefined;
+    const cb = (kind: string, ww: number, rr: number, xx = x) => `tr:${kind}:${i}:${no}:${ww}:${rr}${xx && ww > 0 ? `:${xx}` : ''}`;
+    kb.text(`✅ Satz ${no}: ${kgLabel(w, bw)} × ${r}${x ? ` + ${x} ohne` : ''}`, cb('ns', w, r)).row();
     kb.text('−2,5 kg', cb('adj', bumpKg(w, -2.5), r)).text('+2,5 kg', cb('adj', bumpKg(w, 2.5), r))
       .text('−1 Wdh.', cb('adj', w, bumpReps(r, -1))).text('+1 Wdh.', cb('adj', w, bumpReps(r, 1))).row();
+    if (x) {
+      kb.text('−1 ohne', cb('adj', w, r, bumpReps(x, -1))).text('+1 ohne', cb('adj', w, r, Math.min(200, bumpReps(x, 1))))
+        .text('✕ ohne Gewicht', cb('adj', w, r, 0)).row();
+    } else if (bw && w > 0) kb.text('＋ ohne Gewicht dranhängen', cb('adj', w, r, Math.min(200, r))).row();
   }
   appButton(kb);
   if (!logged && (await lastSets(getPool(), cid, s.ex[i]!.name, s.day, s.planId)).length) kb.text('🔁 Alle wie letztes Mal', `tr:same:${i}`).row();
@@ -230,8 +246,8 @@ const saveRows = (cid: number, s: Session, rows: SetRow[]) => addRows(getPool(),
 // ---------- Anzeige: Plan & Status ----------
 
 /** Übungszeile in der Planansicht; 🔗 = Power-Satz mit der nächsten */
-const exLine = (e: { name: string; bodyweight: boolean; target: TargetSet[] | null; link_next: boolean }, i: number) =>
-  `${i + 1}. ${esc(e.name)}${e.bodyweight ? ' 🧍' : ''}${e.target?.length ? ` · <i>${esc(formatTargets(e.target, e.bodyweight))}</i>` : ''}${e.link_next ? ' 🔗' : ''}`;
+const exLine = (e: { name: string; bodyweight: boolean; target: TargetSet[] | null; link_next: boolean; both_sides: boolean }, i: number) =>
+  `${i + 1}. ${esc(e.name)}${e.bodyweight ? ' 🧍' : ''}${e.both_sides ? ' ↔' : ''}${e.target?.length ? ` · <i>${esc(formatTargets(e.target, e.bodyweight))}</i>` : ''}${e.link_next ? ' 🔗' : ''}`;
 
 async function renderPlan(cid: number, plan: Plan) {
   const kb = new InlineKeyboard();
@@ -256,12 +272,15 @@ async function renderDay(cid: number, plan: Plan, d: number) {
   const kb = new InlineKeyboard();
   let t = `🗂 <b>${esc(await dayLabel(getPool(), plan, d))}</b> · ${esc(plan.name)}\n\n` +
     (ex.length ? ex.map(exLine).join('\n') : '<i>noch keine Übungen</i>');
+  // Telegram nimmt höchstens 100 Knöpfe: bei sehr vielen Übungen fällt L+R weg (geht dann auf der Seite unter Pläne)
+  const lrButtons = ex.length <= 15;
   ex.forEach((e, i) => {
     const up = i > 0, down = i < ex.length - 1;
     kb.text(up ? `${i + 1} ⬆️` : `${i + 1} ▫️`, up ? `tr:mv:${e.id}:u` : 'tr:nop')
       .text(down ? `${i + 1} ⬇️` : `${i + 1} ▫️`, down ? `tr:mv:${e.id}:d` : 'tr:nop')
-      .text(e.bodyweight ? '✅ KG' : '☐ KG', `tr:bd:${e.id}`)
-      .text(`🗑 ${i + 1}`, `tr:xd:${e.id}`);
+      .text(e.bodyweight ? '✅ KG' : '☐ KG', `tr:bd:${e.id}`);
+    if (lrButtons) kb.text(e.both_sides ? '✅ L+R' : '☐ L+R', `tr:lr:${e.id}`);
+    kb.text(`🗑 ${i + 1}`, `tr:xd:${e.id}`);
     if (down) kb.text(e.link_next ? `🔗 ${i + 1}+${i + 2}` : `⛓ ${i + 1}+${i + 2}`, `tr:lk:${e.id}`);
     kb.row();
   });
@@ -270,7 +289,7 @@ async function renderDay(cid: number, plan: Plan, d: number) {
     kb.row();
   }
   kb.text('📋 Übersicht', `tr:pv:${plan.id}`);
-  t += `\n\n⬆️/⬇️ verschiebt die Übung, KG = Körpergewichtsübung, 🗑 entfernt sie.\n⛓ verbindet sie mit der nächsten zum Power-Satz (🔗 = verbunden, nochmal tippen löst).\nHinzufügen: /plan add ${d + 1} Bankdrücken`;
+  t += `\n\n⬆️/⬇️ verschiebt die Übung, KG = Körpergewichtsübung, L+R = links und rechts (Wdh. je Seite, Volumen doppelt), 🗑 entfernt sie.\n⛓ verbindet sie mit der nächsten zum Power-Satz (🔗 = verbunden, nochmal tippen löst).\nHinzufügen: /plan add ${d + 1} Bankdrücken`;
   return { t, kb };
 }
 
@@ -650,7 +669,7 @@ async function logSets(ctx: BotContext, cid: number, s: Session, rows: SetRow[],
   const line = `✅ <b>${esc(name)}</b>: ${fmtRows(rows)} (heute ${nr} ${nr === 1 ? 'Satz' : 'Sätze'})`;
   // Power-Satz mit Automatik: gleich die nächste Übung im Satz
   if (powerAuto && (await powerNext(getPool(), cid, s))) return sendPrompt(cid, s, replier(ctx), `${line}\n⇄ weiter im Power-Satz\n\n`);
-  return ctx.reply(`${line}\nNächster Satz oder Button:`, {
+  return ctx.reply(`${line}\n${await sameSetLine(cid, s)}Nächster Satz oder Button:`, {
     ...html, reply_markup: await promptKb(cid, s),
   });
 }
@@ -667,8 +686,11 @@ training.on('message:text', async (ctx, next) => {
   const s = st.session;
   if (s && !s.finished) {
     const parsed = parseSets(ctx.message.text);
-    if (!parsed) return ctx.reply('Format: Gewicht x Wiederholungen, z. B. 75x8\nMehrere Sätze: 75x8, 80x8 oder 60 8 3', { reply_markup: await promptKb(cid, s) });
+    const bw = s.ex[s.i]!.bw;
+    if (!parsed) return ctx.reply(`Format: Gewicht x Wiederholungen, z. B. 75x8\nMehrere Sätze: 75x8, 80x8 oder 60 8 3${bw ? '\nDirekt danach ohne Gewicht: 15x25+25' : ''}`, { reply_markup: await promptKb(cid, s) });
     if ('error' in parsed) return ctx.reply(parsed.error);
+    const wrong = extraError(parsed.rows, bw);
+    if (wrong) return ctx.reply(wrong);
     return logSets(ctx, cid, s, parsed.rows, st.power_auto);
   }
   if (st.bw_pending === now.day) {
@@ -757,6 +779,15 @@ training.callbackQuery(/^tr:bd:(\d+)$/, async (ctx) => {
   await showDay(ctx, cid, ex.plan_id, ex.day_idx);
 });
 
+training.callbackQuery(/^tr:lr:(\d+)$/, async (ctx) => {
+  const { cid } = await ctxInfo(ctx);
+  const ex = await getExercise(getPool(), cid, Number(ctx.match[1]));
+  if (!ex) return ctx.answerCallbackQuery({ text: 'Gibt es nicht mehr' });
+  const on = await toggleBothSides(getPool(), cid, ex.id);
+  await ctx.answerCallbackQuery({ text: on ? '↔ Links und rechts: Volumen zählt doppelt' : 'Eine Seite: Volumen normal' });
+  await showDay(ctx, cid, ex.plan_id, ex.day_idx);
+});
+
 // ---------- Buttons: laufende Einheit ----------
 
 /** Laufende Einheit für Buttons, oder null mit Hinweis */
@@ -821,29 +852,32 @@ training.callbackQuery(/^tr:same:(\d+)$/, async (ctx) => {
   const ex = r.s.ex[r.s.i]!;
   const last = await lastFor(getPool(), r.cid, r.s);
   if (!last.length) return ctx.answerCallbackQuery({ text: 'Kein letzter Wert vorhanden' });
-  await saveRows(r.cid, r.s, last.map((x) => ({ weight: x.weight, reps: x.reps, sets: x.sets })));
+  const rows = copyRows(last, ex.bw);
+  await saveRows(r.cid, r.s, rows);
   await ctx.answerCallbackQuery({ text: '🔁 Übernommen' });
   await clearKb(ctx);
-  await ctx.reply(`✅ ${esc(ex.name)}: ${fmtRows(last)}`, html);
+  await ctx.reply(`✅ ${esc(ex.name)}: ${fmtRows(rows)}`, html);
   await advance(r.cid, r.s, replier(ctx));
 });
 
-// Nächster Satz mit einem Tipp (ns) oder nur den Vorschlag ändern (adj): tr:ns:<übung>:<satz>:<kg>:<wdh>
-training.callbackQuery(/^tr:(ns|adj):(\d+):(\d+):(\d+(?:\.\d+)?):(\d+)$/, async (ctx) => {
+// Nächster Satz mit einem Tipp (ns) oder nur den Vorschlag ändern (adj): tr:ns:<übung>:<satz>:<kg>:<wdh>[:<wdh ohne gewicht>]
+training.callbackQuery(/^tr:(ns|adj):(\d+):(\d+):(\d+(?:\.\d+)?):(\d+)(?::(\d+))?$/, async (ctx) => {
   const r = await running(ctx);
   if (!r) return;
-  const [, kind, i, no, w, reps] = ctx.match as RegExpMatchArray;
+  const [, kind, i, no, w, reps, ohne] = ctx.match as RegExpMatchArray;
   const weight = Number(w), n = Number(reps);
+  const extra = ohne ? { extra: Number(ohne) } : {};
   if (r.s.i !== Number(i) || setCount(r.s, r.s.i) + 1 !== Number(no)) return ctx.answerCallbackQuery({ text: 'Schon erledigt' });
   if (!(weight >= 0 && weight <= 1000 && n >= 1 && n <= 999)) return ctx.answerCallbackQuery({ text: 'Ungültiger Wert' });
+  if (extra.extra !== undefined && !(r.s.ex[r.s.i]!.bw && weight > 0 && extra.extra >= 1 && extra.extra <= 200)) return ctx.answerCallbackQuery({ text: 'Ungültiger Wert' });
   if (kind === 'adj') {
     await ctx.answerCallbackQuery();
-    return ctx.editMessageReplyMarkup({ reply_markup: await promptKb(r.cid, r.s, { weight, reps: n }) }).catch(() => {});
+    return ctx.editMessageReplyMarkup({ reply_markup: await promptKb(r.cid, r.s, { weight, reps: n, ...extra }) }).catch(() => {});
   }
   await ctx.answerCallbackQuery({ text: '✅ Eingetragen' });
   await clearKb(ctx);
   const st = await getState(getPool(), r.cid);
-  await logSets(ctx, r.cid, r.s, [{ weight, reps: n, sets: 1 }], st.power_auto);
+  await logSets(ctx, r.cid, r.s, [{ weight, reps: n, sets: 1, ...extra }], st.power_auto);
 });
 
 training.callbackQuery(/^tr:skipg:(\d+)$/, async (ctx) => {
@@ -929,7 +963,7 @@ async function previewImport(ctx: BotContext, cid: number, text: string, fallbac
     lines.push(`\n<b>Tag ${i + 1} - ${esc(d.name)}</b> (${uebungen(d.exercises.length)})`);
     for (const e of d.exercises) {
       const t = formatTargets(e.targets, e.bodyweight);
-      lines.push(`• ${esc(e.name)}${e.bodyweight ? ' 🧍' : ''}${t ? `: ${esc(t)}` : ' <i>(ohne Vorgabe)</i>'}`);
+      lines.push(`• ${esc(e.name)}${e.bodyweight ? ' 🧍' : ''}${e.bothSides ? ' ↔' : ''}${t ? `: ${esc(t)}` : ' <i>(ohne Vorgabe)</i>'}`);
     }
   }
   let body = lines.join('\n');

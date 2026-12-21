@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  nowIn, parseMinutes, parseTime, parseDays, parseFreeDays, parseTermin, weekStart, dayLabel, InputError, type LocalNow,
+  nowIn, parseMinutes, parseTime, parseDays, parseFreeDay, parseFreeDays, parseTermin, weekStart, dayLabel, InputError, type LocalNow,
 } from '../src/time.ts';
 
 test('nowIn rechnet in der Zeitzone des Nutzers', () => {
@@ -30,6 +30,15 @@ test('Wochentage', () => {
   assert.deepEqual(parseFreeDays(['Samstag', 'so']), [6, 0]);
   assert.equal(dayLabel([1, 2, 3, 4, 5, 6]), 'Mo-Sa');
   assert.equal(weekStart('2026-11-22'), '2026-11-16'); // Sonntag → Montag davor
+});
+
+test('/frei heute, morgen, heute nicht: einzelner Tag', () => {
+  assert.deepEqual(parseFreeDay(['heute']), { word: 'heute', free: true });
+  assert.deepEqual(parseFreeDay(['Morgen', 'frei']), { word: 'morgen', free: true });
+  assert.deepEqual(parseFreeDay(['heute', 'doch', 'nicht']), { word: 'heute', free: false });
+  assert.equal(parseFreeDay(['heute', 'sa']), null);
+  assert.equal(parseFreeDay(['mo']), null);
+  assert.equal(parseFreeDay([]), null);
 });
 
 const now: LocalNow = { day: '2026-11-18', time: '10:00', dow: 3, minutes: 600 }; // Mittwoch

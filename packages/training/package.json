@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./body-share": "./src/body-share.ts",
     "./exercise-catalog": "./src/exercise-catalog.ts",
     "./parse": "./src/parse.ts",
     "./store": "./src/store.ts",

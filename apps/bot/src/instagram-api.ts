@@ -249,7 +249,7 @@ export function unansweredText(list: OpenComment[], title: string, max = 15): st
 instagramApi.command(['unbeantwortet', 'replies'], async (ctx) => {
   const acc = await synced(ctx);
   if (!acc) return;
-  const list = await unansweredComments(getPool(), acc.id);
+  const list = await unansweredComments(getPool(), acc.id, 1000); // alle zählen, gezeigt werden die neuesten
   if (!list.length) return ctx.reply('✅ Keine unbeantworteten Kommentare in deinen neuesten Beiträgen.');
   const kb = new InlineKeyboard();
   list.slice(0, 10).forEach((c, i) => kb.text(`🙈 ${i + 1}. ${c.username} ignorieren`.slice(0, 40), `ia:d:${c.commentId}`).row());

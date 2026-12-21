@@ -1,10 +1,13 @@
 // Instagram auf der Webseite: Überblick, Abhaken mit Tageslimit, Rückgängig. Gegen die lokale Datenbank, zurückgerollt.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import type pg from 'pg';
 import { getPool, closePool } from '@echte-balance/db';
 import { getOrCreateAccount, importSnapshot } from '../src/snapshots.ts';
-import { igOverview, igMark, igUndo, igRecentMarks, igProtected, igRestart, igImportZip, igSaveJson, igImportPending, DAILY_LIMIT, trackerToday } from '../src/console.ts';
+import { igOverview, igMark, igUndo, igRecentMarks, igProtected, igRestart, igImportZip, igSaveJson, igImportPending, DAILY_LIMIT, TODAY_FIELDS, trackerToday } from '../src/console.ts';
+import { connectAccount } from '../src/comments.ts';
+import { trackerSnooze } from '../src/tracker.ts';
 
 const skip = !process.env.DATABASE_URL && 'DATABASE_URL fehlt';
 const list = (...names: string[]) => names.map((username) => ({ username, followedAt: null }));
@@ -23,13 +26,47 @@ async function withCustomer(fn: (c: pg.PoolClient, cid: number, acc: number) => 
   }
 }
 
-test('Heute im Bot: Entfolgen erst mit Export, Kommentare nur mit verbundenem Tracker', { skip }, () =>
+test('Heute im Bot: Entfolgen erst mit Export, Kommentare und Melden nur mit verbundenem Tracker, alle gezählt', { skip }, () =>
   withCustomer(async (c, cid, acc) => {
-    assert.deepEqual(await trackerToday(c, cid, TZ, true), { unfollow: null, unanswered: null }, 'ohne Export und ohne Verbindung');
+    const none = { available: ['habits'], tokenInvalid: false, unfollow: null, comments: null, people: null };
+    assert.deepEqual(await trackerToday(c, cid, TZ, true, TODAY_FIELDS), none, 'ohne Export und ohne Verbindung');
     await importSnapshot(c, acc, list('fan'), list('fan', 'a', 'b'));
-    assert.deepEqual(await trackerToday(c, cid, TZ, false), { unfollow: { today: 0, open: 2 }, unanswered: null });
+    assert.deepEqual(await trackerToday(c, cid, TZ, false, TODAY_FIELDS), { ...none, available: ['habits', 'unfollow'], unfollow: { today: 0, open: 2 } });
     await igMark(c, cid, TZ, 'a', 'unfollowed');
-    assert.deepEqual((await trackerToday(c, cid, TZ, true)).unfollow, { today: 1, open: 1 });
+    assert.deepEqual((await trackerToday(c, cid, TZ, true, TODAY_FIELDS)).unfollow, { today: 1, open: 1 });
+
+    await connectAccount(c, acc, { userId: '1784', username: 'ich', accountType: 'BUSINESS' }, 'IGAAgeheim', randomBytes(32), 'instagram', new Date(Date.now() + 86_400_000));
+    await c.query(`INSERT INTO instagram.posts (account_id, media_id, posted_at) VALUES ($1, 'm1', now())`, [acc]);
+    // 60 Fragen von anna (die älteste 10 Tage alt), 2 von ben, eine beantwortete von carla
+    await c.query(`INSERT INTO instagram.comments (account_id, comment_id, media_id, username, text, commented_at, emoji_only)
+      SELECT $1::bigint, 'a' || i, 'm1', 'anna', 'Frage', now() - make_interval(hours => i * 4), false FROM generate_series(1, 60) i
+      UNION ALL SELECT $1::bigint, 'b' || i, 'm1', 'Ben', 'Frage', now(), false FROM generate_series(1, 2) i`, [acc]);
+    await c.query(`INSERT INTO instagram.comments (account_id, comment_id, media_id, username, text, commented_at, emoji_only, answered_at)
+      VALUES ($1, 'c1', 'm1', 'carla', 'Frage', now(), false, now())`, [acc]);
+    const t = await trackerToday(c, cid, TZ, true, TODAY_FIELDS);
+    assert.deepEqual(t.available, ['habits', 'comments', 'people', 'unfollow']);
+    assert.equal(t.comments!.count, 62, 'nicht bei 50 Schluss');
+    assert.equal(Math.round((Date.now() - Date.parse(t.comments!.oldest!)) / 86_400_000), 10);
+    assert.deepEqual(t.people, { count: 3, waiting: 1, top: [
+      { username: 'anna', count: 60, waiting: true }, { username: 'ben', count: 2, waiting: false }, { username: 'carla', count: 1, waiting: false },
+    ] });
+    await trackerSnooze(c, cid, 'anna');
+    assert.deepEqual([(await trackerToday(c, cid, TZ, true, ['people'])).people!.count, (await trackerToday(c, cid, TZ, true, ['people'])).people!.waiting], [2, 0], 'abgehakt');
+    // ben kommentierte 3 Mal bei einem Beitrag, der nicht mehr unter den neuesten 25 ist: wartet, zählt mit, macht die Kommentare aber nicht rot
+    await c.query(`INSERT INTO instagram.posts (account_id, media_id, posted_at) SELECT $1::bigint, 'n' || i, now() - make_interval(hours => i) FROM generate_series(1, 25) i`, [acc]);
+    await c.query(`INSERT INTO instagram.posts (account_id, media_id, posted_at) VALUES ($1, 'alt', now() - interval '29 days')`, [acc]);
+    await c.query(`INSERT INTO instagram.comments (account_id, comment_id, media_id, username, text, commented_at, emoji_only)
+      SELECT $1::bigint, 'd' || i, 'alt', 'dora', 'Frage', now() - interval '28 days', false FROM generate_series(1, 3) i`, [acc]);
+    const old = await trackerToday(c, cid, TZ, true, TODAY_FIELDS);
+    assert.deepEqual([old.people!.count, old.people!.waiting, old.people!.top.at(-1)], [3, 1, { username: 'dora', count: 3, waiting: true }]);
+    assert.equal(old.comments!.count, 65);
+    assert.equal(Math.round((Date.now() - Date.parse(old.comments!.oldest!)) / 86_400_000), 10, 'der 28 Tage alte lässt sich nicht mehr abgleichen');
+    assert.equal(old.tokenInvalid, false);
+    await c.query(`UPDATE instagram.accounts SET status = 'token_invalid' WHERE id = $1`, [acc]);
+    assert.equal((await trackerToday(c, cid, TZ, true, TODAY_FIELDS)).tokenInvalid, true);
+    const some = await trackerToday(c, cid, TZ, true, ['habits']);
+    assert.deepEqual([some.comments, some.people, some.unfollow, some.available.length], [null, null, null, 4], 'nicht gewählt: nicht berechnet');
+    assert.deepEqual((await trackerToday(c, cid, TZ, false, TODAY_FIELDS)).available, ['habits', 'unfollow'], 'ohne Freischaltung keine Tracker-Zahlen');
   }));
 
 test('Überblick ohne Export ist leer', { skip }, () =>

@@ -207,7 +207,7 @@ aiReplies.command(['antworten', 'replies'], async (ctx, next) => {
     const accountId = await getOrCreateAccount(getPool(), cid);
     const sync = await ensureSynced(accountId);
     if (!sync.ok) return ctx.reply(sync.message, html);
-    const all = await unansweredComments(getPool(), accountId);
+    const all = await unansweredComments(getPool(), accountId, 1000);
     if (!all.length) return ctx.reply('✅ Keine unbeantworteten Kommentare - nichts zu tun.');
     const page = all.slice(0, PER_RUN);
     await ctx.reply(

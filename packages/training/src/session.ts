@@ -2,13 +2,15 @@
 // Die Einheit liegt als JSON in training.state.session; Bot und Seite arbeiten auf derselben.
 import type { Queryable } from '@echte-balance/db';
 import { findHabit, record } from '@echte-balance/planner/store';
-import { fmtRows, volume, type SetRow } from './parse.ts';
+import { fmtRows, type SetRow } from './parse.ts';
+import { exerciseVolume, shareText } from './body-share.ts';
 import { formatTargets, type TargetSet } from './plan-text.ts';
 import {
-  bodyKg, dayLabel, deleteSet, exercises, getPlan, getState, insertSets, lastSets, saveSession, todayInfo, updateState,
+  bodyKg, dayLabel, deleteSet, exercises, getPlan, getState, insertSets, lastSets, recentSets, saveSession, todayInfo, updateState,
   type LoggedSet, type Plan, type Session,
 } from './store.ts';
 import { findExercise } from './exercise-catalog.ts';
+import type { OneSet, PastDay } from './suggest.ts';
 
 /**
  * Vorgabe als eintragbare Sätze; null, wenn nicht eindeutig (kein Gewicht, Sekunden).
@@ -38,11 +40,15 @@ export function nextOpen(s: Session, i: number): number | null {
 }
 
 /** Sätze einzeln aufgefaltet ("60 8 3" → drei Sätze 60×8) */
-export function singleSets(rows: SetRow[] | null | undefined): { weight: number; reps: number }[] {
-  const out: { weight: number; reps: number }[] = [];
-  for (const r of rows ?? []) for (let k = 0; k < r.sets; k++) out.push({ weight: r.weight, reps: r.reps });
+export function singleSets(rows: SetRow[] | null | undefined): OneSet[] {
+  const out: OneSet[] = [];
+  for (const r of rows ?? []) for (let k = 0; k < r.sets; k++) out.push({ weight: r.weight, reps: r.reps, ...(r.extra ? { extra: r.extra } : {}) });
   return out;
 }
+
+/** Sätze zum Neu-Eintragen („Alle wie letztes Mal“); der Teil ohne Gewicht nur bei Körpergewichtsübungen */
+export const copyRows = (rows: SetRow[], bodyweight: boolean): SetRow[] =>
+  rows.map((r) => ({ weight: r.weight, reps: r.reps, sets: r.sets, ...(bodyweight && r.extra ? { extra: r.extra } : {}) }));
 
 export const setCount = (s: Session, k: number) => (s.log[k] ?? []).reduce((a, r) => a + r.sets, 0);
 
@@ -96,11 +102,21 @@ export async function beginSession(db: Queryable, customerId: number, plan: Plan
   const ex = await exercises(db, plan.id, dayIdx);
   if (!ex.length) return null;
   const s: Session = {
-    day, planId: plan.id, dayIdx, ex: ex.map((e) => ({ name: e.name, bw: e.bodyweight, target: e.target, ...(e.link_next ? { link: true } : {}) })),
+    day, planId: plan.id, dayIdx, ex: ex.map((e) => ({ name: e.name, bw: e.bodyweight, target: e.target, ...(e.link_next ? { link: true } : {}), ...(e.both_sides ? { lr: true } : {}) })),
     i: 0, vol: 0, done: [], log: {}, ts: Math.floor(Date.now() / 1000), finished: false,
   };
   await saveSession(db, customerId, s);
   return s;
+}
+
+/**
+ * Volumen der Einheit immer neu aus allen Sätzen: so stimmt es auch, wenn das Körpergewicht erst zwischendurch
+ * eingetragen wird. Bei Körpergewichtsübungen zählt nur der bewegte Teil des Körpers.
+ */
+async function updateVolume(db: Queryable, customerId: number, s: Session) {
+  const logged = s.ex.map((ex, k) => ({ ex, rows: s.log[k] ?? [] })).filter((x) => x.rows.length);
+  const kg = logged.some((x) => x.ex.bw) ? await bodyKg(db, customerId, s.day) : 0;
+  s.vol = Math.round(logged.reduce((sum, { ex, rows }) => sum + exerciseVolume(rows, ex.name, ex.bw, kg, ex.lr ? 2 : 1), 0) * 100) / 100;
 }
 
 /** Sätze zur aktuellen Übung speichern (die Übung gilt danach wieder als offen, bis „fertig“) */
@@ -108,7 +124,7 @@ export async function addRows(db: Queryable, customerId: number, s: Session, row
   const ex = s.ex[s.i]!;
   const saved = await insertSets(db, customerId, s, ex.name, rows);
   (s.log[s.i] ??= []).push(...saved);
-  s.vol += volume(rows, ex.bw ? await bodyKg(db, customerId, s.day) : 0);
+  await updateVolume(db, customerId, s);
   s.done = s.done.filter((k) => k !== s.i);
   await saveSession(db, customerId, s);
   return saved;
@@ -116,6 +132,10 @@ export async function addRows(db: Queryable, customerId: number, s: Session, row
 
 /** Sätze vom letzten Mal (im selben Plan), leer = keine */
 export const lastFor = (db: Queryable, customerId: number, s: Session) => lastSets(db, customerId, s.ex[s.i]!.name, s.day, s.planId);
+
+/** Übung i an den letzten 4 Trainingstagen in diesem Plan, neuester zuerst (für „Satz N bisher“) */
+export const recentFor = async (db: Queryable, customerId: number, s: Session, i = s.i): Promise<PastDay[]> =>
+  (await recentSets(db, customerId, s.ex[i]!.name, s.day, s.planId)).map((d) => ({ day: d.day, sets: singleSets(d.rows) }));
 
 /**
  * Aktuelle Übung abschließen (group = den ganzen Power-Satz) und weiter: erst offene Übungen
@@ -137,6 +157,7 @@ export async function advance(db: Queryable, customerId: number, s: Session, gro
 /** Einheit beenden (danach wird nur noch die Dauer gefragt) */
 export async function finish(db: Queryable, customerId: number, s: Session) {
   s.finished = true;
+  await updateVolume(db, customerId, s);
   await saveSession(db, customerId, s);
 }
 
@@ -155,8 +176,8 @@ export async function undoLast(db: Queryable, customerId: number, s: Session, k:
   const r = (s.log[k] ?? []).pop();
   if (!r) return null;
   await deleteSet(db, customerId, r.id);
-  s.vol = Math.max(0, s.vol - volume([r], s.ex[k]!.bw ? await bodyKg(db, customerId, s.day) : 0));
   if (!s.log[k]!.length) delete s.log[k];
+  await updateVolume(db, customerId, s);
   s.finished = false;
   s.i = k;
   s.done = s.done.filter((x) => x !== k);
@@ -198,17 +219,23 @@ export interface SessionView {
     current: {
       name: string;
       bodyweight: boolean;
+      /** links und rechts: Wiederholungen je Seite, Volumen doppelt */
+      bothSides: boolean;
       target: string | null;
       canTarget: boolean;
       last: { day: string; text: string } | null;
       today: string | null;
       /** einzelne Sätze für den Vorschlag „Satz N“ (letztes Mal, heute, Vorgabe) */
-      lastSets: { weight: number; reps: number }[];
-      todaySets: { weight: number; reps: number }[];
-      targetSets: { weight: number; reps: number }[];
+      lastSets: OneSet[];
+      todaySets: OneSet[];
+      targetSets: OneSet[];
+      /** die letzten 4 Trainingstage mit dieser Übung in diesem Plan, neuester zuerst */
+      recent: PastDay[];
       sets: number;
       howKey: string | null;
       noBodyKg: boolean;
+      /** Körpergewichtsübung: wie viel vom Körpergewicht ins Volumen zählt, als Text; sonst null */
+      bodyPart: string | null;
       /** Power-Satz der aktuellen Übung (null = allein) */
       group: { i: number; name: string; sets: number; done: boolean }[] | null;
     };
@@ -235,6 +262,7 @@ export async function sessionView(db: Queryable, customerId: number, today: stri
     const last = await lastFor(db, customerId, s);
     const cur = s.log[s.i] ?? [];
     const group = groupOf(s, s.i);
+    const kg = ex.bw ? await bodyKg(db, customerId, s.day) : 0;
     out.session = {
       day: s.day,
       label: plan ? await dayLabel(db, plan, s.dayIdx) : 'Training',
@@ -246,6 +274,7 @@ export async function sessionView(db: Queryable, customerId: number, today: stri
       current: {
         name: ex.name,
         bodyweight: ex.bw,
+        bothSides: !!ex.lr,
         target: ex.target?.length ? formatTargets(ex.target, ex.bw) : null,
         canTarget: !cur.length && !!targetRows(ex.target, ex.bw),
         last: last.length ? { day: last[0]!.day, text: fmtRows(last) } : null,
@@ -253,9 +282,11 @@ export async function sessionView(db: Queryable, customerId: number, today: stri
         lastSets: singleSets(last),
         todaySets: singleSets(cur),
         targetSets: singleSets(targetRows(ex.target, ex.bw)),
+        recent: await recentFor(db, customerId, s),
         sets: setCount(s, s.i),
         howKey: findExercise(ex.name)?.key ?? null,
-        noBodyKg: ex.bw && !(await bodyKg(db, customerId, s.day)),
+        noBodyKg: ex.bw && !kg,
+        bodyPart: ex.bw ? shareText(ex.name, kg) : null,
         group: group.length > 1 ? group.map((k) => ({ i: k, name: s.ex[k]!.name, sets: setCount(s, k), done: s.done.includes(k) })) : null,
       },
       durations: await durationChoices(db, customerId),
