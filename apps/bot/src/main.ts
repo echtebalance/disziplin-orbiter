@@ -28,7 +28,9 @@ bot.use(planner);
 bot.use(training);
 
 bot.catch((err) => {
-  console.error(`Fehler bei Update ${err.ctx.update.update_id}:`, err.error);
+  // Nur Name und Meldung: Im ganzen Fehler stehen bei Netzstörungen die Adresse mit dem Bot-Schlüssel und der Text der Nachricht
+  const e = err.error;
+  console.error(`Fehler bei Update ${err.ctx.update.update_id}:`, e instanceof Error ? `${e.name}: ${e.message}` : 'unbekannt');
   err.ctx.reply('❌ Da ist etwas schiefgelaufen. Bitte versuch es gleich noch einmal.').catch(() => {});
 });
 

@@ -17,6 +17,8 @@ export function getPool(): pg.Pool {
     const connectionString = process.env.DATABASE_URL;
     if (!connectionString) throw new Error('DATABASE_URL fehlt (siehe .env.example)');
     pool = new pg.Pool({ connectionString, max: 5 });
+    // Startet die Datenbank neu, melden ruhende Verbindungen einen Fehler. Ohne diese Zeile beendet das Chat und Bot; der Pool verbindet sich von selbst neu.
+    pool.on('error', (err) => console.error('Datenbank-Verbindung:', err.message));
   }
   return pool;
 }

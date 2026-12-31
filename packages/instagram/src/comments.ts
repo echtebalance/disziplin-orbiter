@@ -1,7 +1,8 @@
 // Verbindung zur Meta-API pro Kunde, sparsamer Abgleich der Kommentare und die Auswertungen
 // für /status (wer kommentiert bei mir) und unbeantwortete Kommentare.
 import type { Queryable } from '@echte-balance/db';
-import { SNAPSHOT_ORDER } from './snapshots.ts';
+import { logAction, unlogAction } from './daily.ts';
+import { openNonFollowers, SNAPSHOT_ORDER } from './snapshots.ts';
 import { decryptSecret, encryptSecret } from '@echte-balance/core/crypto';
 import { isEmojiOnly, type IgComment, type IgMe, type MetaClient, type TokenKind } from './meta-api.ts';
 
@@ -39,10 +40,11 @@ export async function connectAccount(
   );
 }
 
-/** Entfernt Token und alle über die API geladenen Daten (Beiträge, Kommentare, Snooze). */
+/** Entfernt Token und alle über die API geladenen Daten (Beiträge, Kommentare, Snooze, Ignorierte). */
 export async function disconnectAccount(db: Queryable, accountId: number) {
   await db.query('DELETE FROM instagram.posts WHERE account_id = $1', [accountId]); // Kommentare per CASCADE
   await db.query('DELETE FROM instagram.commenter_snooze WHERE account_id = $1', [accountId]);
+  await db.query('DELETE FROM instagram.commenter_ignored WHERE account_id = $1', [accountId]);
   await db.query(
     `UPDATE instagram.accounts SET token_ciphertext = NULL, token_expires_at = NULL, token_updated_at = NULL,
        status = 'export_only', last_sync_at = NULL WHERE id = $1`,
@@ -133,6 +135,8 @@ export async function syncComments(db: Queryable, acc: ApiAccount, client: MetaC
           [acc.id, item.id, m.id, item.parentId, item.username, item.text, item.timestamp, isEmojiOnly(item.text), item.done],
         );
         if (r.rows[0]?.inserted && !item.own) fresh++;
+        // Tages-Statistik: neue eigene Antwort = diese Diskussion beantwortet, am Tag der Antwort bei Instagram
+        if (r.rows[0]?.inserted && item.own && item.parentId) await logAction(db, acc.id, 'answered', item.parentId, item.timestamp);
       }
     }
   }
@@ -185,6 +189,61 @@ export function threadStatus(c: IgComment, own: string, ownId: string): ThreadIt
   return out;
 }
 
+// ---------- 🙈 Ignorierte Personen ----------
+
+/**
+ * SQL-Bedingung für jede Abfrage, die Kommentierer zeigt oder zählt ($1 = Konto, username = Spalte): ohne ignorierte Personen.
+ * Aufräumen und Entfolgen (snapshots.ts) fragen das mit Absicht nicht, dort zählt weiter jeder Kommentar.
+ */
+export const notIgnored = (username: string) =>
+  `NOT EXISTS (SELECT 1 FROM instagram.commenter_ignored ign WHERE ign.account_id = $1 AND ign.username = lower(${username}))`;
+
+const personName = (u: string) => u.toLowerCase().replace(/^@/, '');
+
+/**
+ * 🙈 Person ignorieren: alle ihre Kommentare ausblenden, auch künftige. answered_at bleibt leer, damit die offenen nach
+ * „wieder anzeigen“ zurückkommen. Liefert false, wenn sie schon ignoriert war.
+ */
+export async function ignoreCommenter(db: Queryable, accountId: number, username: string): Promise<boolean> {
+  const name = personName(username);
+  const r = await db.query(
+    'INSERT INTO instagram.commenter_ignored (account_id, username) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING username',
+    [accountId, name],
+  );
+  if (!r.rows[0]) return false;
+  // Tages-Statistik: einmal pro Person (zweimal 🙈 zählt nicht doppelt). Mit @, damit es nie dieselbe ref wie eine Kommentar-ID ist
+  await logAction(db, accountId, 'ignored', `@${name}`);
+  return true;
+}
+
+/** 👁 Wieder anzeigen, samt offener Kommentare. Die Tages-Statistik bleibt stehen (wie bei unsnooze). */
+export async function unignoreCommenter(db: Queryable, accountId: number, username: string): Promise<boolean> {
+  const r = await db.query('DELETE FROM instagram.commenter_ignored WHERE account_id = $1 AND username = $2', [accountId, personName(username)]);
+  return (r.rowCount ?? 0) > 0;
+}
+
+/** Ignorierte Personen, zuletzt ignorierte zuerst; open = so viele ihrer Kommentare wären noch offen */
+export async function listIgnored(db: Queryable, accountId: number) {
+  const { rows } = await db.query(
+    `SELECT i.username, i.ignored_at, count(c.comment_id)::int AS open
+     FROM instagram.commenter_ignored i
+     LEFT JOIN instagram.comments c ON c.account_id = i.account_id AND lower(c.username) = i.username
+       AND c.answered_at IS NULL AND NOT c.emoji_only
+     WHERE i.account_id = $1
+     GROUP BY i.username, i.ignored_at
+     ORDER BY i.ignored_at DESC, i.username`,
+    [accountId],
+  );
+  return rows as { username: string; ignored_at: Date; open: number }[];
+}
+
+/** Haben kommentiert, folgen dir aber nicht zurück (/kommentierer), ohne ignorierte Personen */
+export async function commentedNonFollowers(db: Queryable, accountId: number): Promise<string[]> {
+  const { rows } = await db.query('SELECT username FROM instagram.commenter_ignored WHERE account_id = $1', [accountId]);
+  const ignored = new Set(rows.map((r) => r.username as string));
+  return (await openNonFollowers(db, accountId)).filter((r) => r.commented && !ignored.has(r.username)).map((r) => r.username);
+}
+
 // ---------- /status: wer kommentiert bei mir ----------
 
 export interface TopCommenter {
@@ -193,7 +252,7 @@ export interface TopCommenter {
   lastAt: Date | null;
 }
 
-/** Häufigste Kommentierer der letzten N Beiträge, ohne ausgeblendete (Snooze). */
+/** Häufigste Kommentierer der letzten N Beiträge, ohne ausgeblendete (Snooze) und ohne ignorierte. */
 export async function topCommenters(db: Queryable, accountId: number, postLimit: number) {
   const { rows } = await db.query(
     `WITH recent AS (
@@ -201,7 +260,7 @@ export async function topCommenters(db: Queryable, accountId: number, postLimit:
      counted AS (
        SELECT lower(c.username) AS username, count(*)::int AS n, max(c.commented_at) AS last_at
        FROM instagram.comments c JOIN recent r ON r.media_id = c.media_id
-       WHERE c.account_id = $1 AND c.parent_id IS NULL
+       WHERE c.account_id = $1 AND c.parent_id IS NULL AND ${notIgnored('c.username')}
        GROUP BY lower(c.username))
      SELECT k.username, k.n, k.last_at,
        EXISTS (SELECT 1 FROM instagram.commenter_snooze s
@@ -225,6 +284,23 @@ export async function snooze(db: Queryable, accountId: number, username: string,
      ON CONFLICT (account_id, username) DO UPDATE SET snoozed_until = EXCLUDED.snoozed_until, marked_at = now()`,
     [accountId, username.toLowerCase(), days],
   );
+  await logAction(db, accountId, 'reached_out', username); // Tages-Statistik „gemeldet“
+}
+
+/**
+ * ↶ direkt nach ✅ (Seite): wieder einblenden UND in der Tages-Statistik nicht mitzählen.
+ * Anders als unsnooze („zurückholen“, /unsnooze): da hast du dich ja trotzdem gemeldet.
+ */
+export async function undoSnooze(db: Queryable, accountId: number, username: string): Promise<boolean> {
+  const name = username.toLowerCase().replace(/^@/, '');
+  const { rows } = await db.query(
+    `UPDATE instagram.commenter_snooze SET snoozed_until = now() WHERE account_id = $1 AND username = $2 AND snoozed_until > now()
+     RETURNING marked_at`,
+    [accountId, name],
+  );
+  if (!rows[0]) return false;
+  await unlogAction(db, accountId, 'reached_out', name, rows[0].marked_at);
+  return true;
 }
 
 /** Sofort wieder einblenden. Der Zeitpunkt des letzten Zurückkommentierens bleibt erhalten. */
@@ -245,7 +321,7 @@ export const NEGLECT_DEFAULTS: NeglectRules = { minComments: 3, windowDays: 30, 
 
 /**
  * Aktive Kommentierer, bei denen du lange nicht (oder nie) zurückkommentiert hast.
- * Gerade ausgeblendete (frisch abgehakte) zählen nicht.
+ * Gerade ausgeblendete (frisch abgehakte) und ignorierte zählen nicht.
  */
 export async function neglectedCommenters(db: Queryable, accountId: number, rules: NeglectRules = NEGLECT_DEFAULTS) {
   const { rows } = await db.query(
@@ -255,6 +331,7 @@ export async function neglectedCommenters(db: Queryable, accountId: number, rule
      WHERE c.account_id = $1 AND c.parent_id IS NULL AND c.commented_at >= now() - make_interval(days => $3)
        AND (s.snoozed_until IS NULL OR s.snoozed_until <= now())
        AND (s.marked_at IS NULL OR s.marked_at < now() - make_interval(days => $4))
+       AND ${notIgnored('c.username')}
      GROUP BY lower(c.username), s.marked_at
      HAVING count(*) >= $2
      ORDER BY count(*) DESC, s.marked_at ASC NULLS FIRST`,
@@ -263,10 +340,12 @@ export async function neglectedCommenters(db: Queryable, accountId: number, rule
   return rows as { username: string; n: number; last_comment: Date; marked_at: Date | null }[];
 }
 
+/** Gerade ausgeblendet, weil schon zurückkommentiert. Ignorierte stehen in listIgnored. */
 export async function listSnoozed(db: Queryable, accountId: number) {
   const { rows } = await db.query(
-    `SELECT username, snoozed_until FROM instagram.commenter_snooze WHERE account_id = $1 AND snoozed_until > now()
-     ORDER BY snoozed_until`,
+    `SELECT s.username, s.snoozed_until FROM instagram.commenter_snooze s
+     WHERE s.account_id = $1 AND s.snoozed_until > now() AND ${notIgnored('s.username')}
+     ORDER BY s.snoozed_until`,
     [accountId],
   );
   return rows as { username: string; snoozed_until: Date }[];
@@ -289,14 +368,23 @@ export interface OpenComment {
 }
 
 /** Kommentare und Diskussions-Antworten mit Text (keine reinen Emojis), die noch auf dich warten. */
-export async function unansweredComments(db: Queryable, accountId: number, limit = 50): Promise<OpenComment[]> {
+/** „alt“, „älteste“, „old“ … als Zusatz bei /antworten und /unbeantwortet: älteste zuerst */
+export const wantsOldest = (arg: unknown) => /^(alt|älteste?|aelteste?|old|oldest)$/i.test(String(arg ?? '').trim());
+
+/** Offene Kommentare; order 'old' = älteste zuerst (sonst neueste zuerst) */
+export async function unansweredComments(
+  db: Queryable, accountId: number, limit = 50, order: 'new' | 'old' = 'new', onlyId: string | null = null,
+): Promise<OpenComment[]> {
   const { rows } = await db.query(
     `SELECT c.comment_id, c.parent_id, c.media_id, c.username, c.text, c.commented_at, c.first_seen_at,
        p.permalink, p.caption, p.image_text
      FROM instagram.comments c JOIN instagram.posts p ON p.account_id = c.account_id AND p.media_id = c.media_id
-     WHERE c.account_id = $1 AND c.answered_at IS NULL AND NOT c.emoji_only
-     ORDER BY c.commented_at DESC NULLS LAST LIMIT $2`,
-    [accountId, limit],
+     WHERE c.account_id = $1 AND c.answered_at IS NULL AND NOT c.emoji_only AND ($3::text IS NULL OR c.comment_id = $3)
+       AND ${notIgnored('c.username')}
+       -- älteste zuerst: nur Beiträge, die noch abgeglichen werden (bei älteren merkt der Abgleich eine Antwort nicht mehr)
+       ${order === 'old' ? `AND c.media_id IN (SELECT media_id FROM instagram.posts WHERE account_id = $1 ORDER BY posted_at DESC NULLS LAST LIMIT ${SYNC_POSTS})` : ''}
+     ORDER BY ${order === 'old' ? 'COALESCE(c.commented_at, c.first_seen_at) ASC, c.comment_id' : 'c.commented_at DESC NULLS LAST'} LIMIT $2`,
+    [accountId, limit, onlyId],
   );
   return rows.map((r) => ({
     commentId: r.comment_id, parentId: r.parent_id, mediaId: r.media_id, username: r.username, text: r.text ?? '',
@@ -314,7 +402,7 @@ export async function unansweredCount(db: Queryable, accountId: number): Promise
     `SELECT count(*)::int AS n, min(COALESCE(c.commented_at, c.first_seen_at)) FILTER (WHERE c.media_id IN (
        SELECT media_id FROM instagram.posts WHERE account_id = $1 ORDER BY posted_at DESC NULLS LAST LIMIT ${SYNC_POSTS})) AS oldest
      FROM instagram.comments c JOIN instagram.posts p ON p.account_id = c.account_id AND p.media_id = c.media_id
-     WHERE c.account_id = $1 AND c.answered_at IS NULL AND NOT c.emoji_only`,
+     WHERE c.account_id = $1 AND c.answered_at IS NULL AND NOT c.emoji_only AND ${notIgnored('c.username')}`,
     [accountId],
   );
   return { count: rows[0].n, oldest: rows[0].oldest };
@@ -345,9 +433,14 @@ export async function setImageText(db: Queryable, accountId: number, mediaId: st
   );
 }
 
-/** Als erledigt markieren, z. B. wenn man nicht antworten will */
+/** ✓ Nur diesen einen Kommentar als erledigt markieren, z. B. wenn man nicht antworten will. Die Person bleibt (sonst ignoreCommenter). */
 export async function dismissComment(db: Queryable, accountId: number, commentId: string) {
-  await db.query('UPDATE instagram.comments SET answered_at = now() WHERE account_id = $1 AND comment_id = $2', [accountId, commentId]);
+  const r = await db.query(
+    'UPDATE instagram.comments SET answered_at = now() WHERE account_id = $1 AND comment_id = $2 AND answered_at IS NULL RETURNING comment_id',
+    [accountId, commentId],
+  );
+  // Tages-Statistik: nur wenn er wirklich noch offen war (zweimal tippen zählt nicht doppelt)
+  if (r.rows[0]) await logAction(db, accountId, 'ignored', commentId);
 }
 
 /** Erste Kommentare neuer Leute in den letzten Tagen, mit Follow-Status aus dem letzten Export */
@@ -356,7 +449,7 @@ export async function newCommenters(db: Queryable, accountId: number, days: numb
     `WITH snap AS (SELECT id FROM instagram.snapshots WHERE account_id = $1 ORDER BY ${SNAPSHOT_ORDER} LIMIT 1),
      firsts AS (
        SELECT lower(c.username) AS username, min(c.commented_at) AS first_at, count(*)::int AS n
-       FROM instagram.comments c WHERE c.account_id = $1 AND c.parent_id IS NULL
+       FROM instagram.comments c WHERE c.account_id = $1 AND c.parent_id IS NULL AND ${notIgnored('c.username')}
        GROUP BY lower(c.username)
        HAVING min(c.commented_at) >= now() - make_interval(days => $2)
      )

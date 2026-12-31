@@ -76,7 +76,7 @@ export async function suggestFor(
 
 /** Einen offenen Kommentar per ID finden */
 export async function openComment(db: Queryable, accountId: number, commentId: string) {
-  return (await unansweredComments(db, accountId, 500)).find((c) => c.commentId === commentId) ?? null;
+  return (await unansweredComments(db, accountId, 1, 'new', commentId))[0] ?? null;
 }
 
 /** Für die Webseite: ist eine KI eingerichtet, welcher Anbieter, welcher Stil */

@@ -45,6 +45,12 @@ export async function claimNotification(db: Queryable, customerId: number, kind:
   return (r.rowCount ?? 0) > 0;
 }
 
+/** Wurde das schon verschickt? (ohne es zu merken) */
+export async function wasNotified(db: Queryable, customerId: number, kind: string, ref: string): Promise<boolean> {
+  const r = await db.query('SELECT 1 FROM core.notification_log WHERE customer_id = $1 AND kind = $2 AND ref = $3', [customerId, kind, ref]);
+  return (r.rowCount ?? 0) > 0;
+}
+
 /**
  * Wohin Berichte (Woche, Monat, Jahr, Instagram-Tagesnachricht) gehen (docs/WUNSCHLISTE_DEZ_ENTWURF.md 2.4):
  * bot = Telegram (Standard), beides = Telegram und Postfach, postfach = nur Postfach (im Chat sofort sichtbar).

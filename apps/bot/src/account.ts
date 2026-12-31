@@ -54,13 +54,13 @@ account.use(async (ctx, next) => {
 
 // 2. /start mit oder ohne Code. Funktioniert auch über den Link t.me/<bot>?start=CODE
 /** Buttons unter der Willkommensnachricht: Schnellstart je Bereich, alle Befehle, Spenden */
-function welcomeKb() {
+function welcomeKb(userId?: number) {
   const kb = new InlineKeyboard()
     .text('🏋️ Training', 'wl:training').text('🚀 Planer', 'wl:planner').row()
     .text('📸 Instagram', 'wl:instagram').text('🧠 Statistik', 'wl:stats').row();
   if (siteUrl) kb.url('🌐 Homepage', siteUrl);
   kb.text('📖 Alle Befehle', 'wl:help').row();
-  if (config.chatUrl) kb.webApp('💬 Chat betreten', config.chatUrl).row();
+  if (config.chatUrl) kb.webApp('💬 Chat betreten', linkFor(config.chatUrl, userId)).row();
   if (config.donationUrl) kb.url('💜 Unterstützen', config.donationUrl);
   return kb;
 }
@@ -89,7 +89,7 @@ account.command('start', async (ctx) => {
   if (payload === 'zugang') return askSiteAccess(ctx);
   if (ctx.customer) {
     return ctx.reply(texts.welcome(name) + '\n\n' + (await featuresLine(ctx.customer.id, isAdmin(ctx))), {
-      parse_mode: 'HTML', reply_markup: welcomeKb(), link_preview_options: { is_disabled: true },
+      parse_mode: 'HTML', reply_markup: welcomeKb(ctx.from?.id), link_preview_options: { is_disabled: true },
     });
   }
 
@@ -101,7 +101,7 @@ account.command('start', async (ctx) => {
 
   ctx.customer = result.customer;
   await setUserCommands(ctx.api, result.customer.id, ctx.from!.id).catch(() => {}); // Menü passend zur Einladung
-  await ctx.reply(texts.welcome(name), { parse_mode: 'HTML', reply_markup: welcomeKb() });
+  await ctx.reply(texts.welcome(name), { parse_mode: 'HTML', reply_markup: welcomeKb(ctx.from?.id) });
   await ctx.api
     .sendMessage(config.adminId, `🆕 Neuer Nutzer: ${esc(name)} ${ctx.from!.username ? '@' + ctx.from!.username : ''}`)
     .catch(() => {});
@@ -144,7 +144,7 @@ export async function featuresLine(customerId: number, admin: boolean): Promise<
   const tracker = admin || u?.on ? '✅' : u?.pendingSince ? '⏳' : '🔒';
   return `🔓 <b>Deine Funktionen:</b> ✅ Habits, Kalender, Training, Statistik, Export · ${tracker} Instagram-Tracker mit KI` +
     (tracker === '🔒' ? ' (anfragen: /freischaltung)' : tracker === '⏳' ? ' (angefragt)' : '') +
-    (siteUrl ? `\n🌐 Alles auch auf der Seite: ${siteUrl}/mein-bot` : '');
+    (siteUrl ? `\n🌐 Alles auch auf der Seite: ${siteUrl}/kalender` : '');
 }
 
 /** Nach „Ja“: wie es zurückgeht, je nach Herkunft (docs/SYSTEM_ENTWURF.md, Etappe 2) */
@@ -207,7 +207,7 @@ account.callbackQuery('acc:act', async (ctx) => {
   await audit(getPool(), ctx.customer.id, 'customer', 'activated_bot', {});
   await setUserCommands(ctx.api, ctx.customer.id, ctx.from.id).catch(() => {});
   const name = esc(ctx.from.first_name);
-  await ctx.reply(texts.welcome(name) + '\n\n' + (await featuresLine(ctx.customer.id, isAdmin(ctx))), { parse_mode: 'HTML', reply_markup: welcomeKb(), link_preview_options: { is_disabled: true } });
+  await ctx.reply(texts.welcome(name) + '\n\n' + (await featuresLine(ctx.customer.id, isAdmin(ctx))), { parse_mode: 'HTML', reply_markup: welcomeKb(ctx.from?.id), link_preview_options: { is_disabled: true } });
   await sendGuide(ctx).catch(() => {});
   await ctx.api.sendMessage(config.adminId, `🆕 Neuer Nutzer (selbst aktiviert): ${name} ${ctx.from.username ? '@' + ctx.from.username : ''}`).catch(() => {});
 });

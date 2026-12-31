@@ -31,7 +31,9 @@ export const PROVIDERS: Record<Provider, ProviderInfo> = {
     label: 'GroqCloud',
     base: 'https://api.groq.com/openai/v1',
     key: /^gsk_[0-9A-Za-z]{30,}$/,
-    prefer: ['qwen3', 'qwen', 'gpt-oss-120b', 'llama-3.3-70b', 'llama-4-maverick', 'gpt-oss-20b', 'llama-3.1-8b'],
+    // gpt-oss-120b kann Deutsch besser als Qwen (docs/KI_STATISTIK_SATELLIT_ENTWURF.md); Llama 3.3/4 gibt es
+    // seit Sommer 2026 nur noch für Firmenkunden
+    prefer: ['gpt-oss-120b', 'gpt-oss-20b', 'qwen', 'llama-3.1-8b'],
     free: true,
   },
   openrouter: {
@@ -139,7 +141,7 @@ export function createAiClient(provider: Provider, key: string, model: string | 
       if (!client.model) throw new AiError('Kein Modell gewählt.');
       // großzügiges Limit: Modelle mit "Denkphase" verbrauchen einen Teil davon, bevor sie antworten
       const send = async (m: string) => {
-        const d = await request('/chat/completions', { model: m, messages, temperature: 0.8, max_tokens: 2000 }, CHAT_TIMEOUT_MS);
+        const d = await request('/chat/completions', { model: m, messages, temperature: 0.8, max_tokens: 2000, ...reasoningFor(provider, m) }, CHAT_TIMEOUT_MS);
         client.usedModel = m;
         return String(d.choices?.[0]?.message?.content ?? '');
       };
@@ -190,6 +192,22 @@ export function createAiClient(provider: Provider, key: string, model: string | 
   }
 
   return client;
+}
+
+/**
+ * gpt-oss bei Groq denkt sonst „mittel“ lange; für kurze Antwortvorschläge reicht wenig. Nur dort mitschicken:
+ * Qwen bei Groq und OpenAI lehnen den Wert ab.
+ */
+export function reasoningFor(provider: Provider, model: string): { reasoning_effort?: 'low' } {
+  return provider === 'groq' && /(^|\/)gpt-oss-/.test(model) ? { reasoning_effort: 'low' } : {};
+}
+
+/** Nur Chat-Modelle aus der Liste des Anbieters (ohne Sprache, Vorlesen, Wächter, Einbettung …), ohne „models/“ */
+export function chatModelIds(ids: string[]): string[] {
+  const out = ids
+    .map((id) => id.replace(/^models\//, ''))
+    .filter((id) => !/whisper|tts|guard|embed|compound|imagen|veo|aqa|moderation|transcribe|dall-e|audio|realtime|image|playai|orpheus/i.test(id));
+  return [...new Set(out)].sort();
 }
 
 /** Pro KI-Anfrage höchstens so lange warten, damit /antworten nicht minutenlang hängt */

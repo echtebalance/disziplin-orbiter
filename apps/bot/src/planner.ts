@@ -15,13 +15,16 @@ import {
   setDayFree, setFixedFree, updateHabit, updateSettings, workPaused, runsOnFree, VACATION_OPEN, goalOf, timeButtons, type Category, type Habit, type PlannerSettings,
 } from '@echte-balance/planner/store';
 import {
-  applies, computeStats, currentPeriod, previousPeriod, type HabitStat, type StatsResult,
+  applies, bestWorst, computeStats, currentPeriod, previousPeriod, type HabitStat, type StatsResult,
 } from '@echte-balance/planner/stats';
 import { cardioByDay, cardioSummary, exerciseProgress, type CardioSummary } from '@echte-balance/training/store';
 import { esc, type BotContext } from './context.ts';
 import { appUrl, linkFor } from './config.ts';
 import { findTemplate, HABIT_CATALOG } from '@echte-balance/planner/habit-catalog';
 import { cycleLine, trainingCalendar } from './training.ts';
+import { hasModule } from '@echte-balance/core/customers';
+import { dailyLine, dailyRange, dailyView } from '@echte-balance/instagram/daily';
+import { config } from './config.ts';
 
 export const planner = new Composer<BotContext>();
 
@@ -168,9 +171,9 @@ export function formatStats(title: string, r: StatsResult, cardio?: CardioSummar
     t += `\n\n🏃 <b>Ausdauer</b>: ${fmtDur(cardio.minutes)} an ${cardio.days} ${cardio.days === 1 ? 'Tag' : 'Tagen'}\n` +
       cardio.byName.map((c) => `   ↳ ${esc(c.name)} ${fmtDur(c.minutes)}${c.n > 1 ? ` (${c.n}×)` : ''}`).join('\n');
   }
-  const scored = r.rows.filter((x) => x.pct !== null && x.entered).sort((a, b) => b.pct! - a.pct!);
-  if (scored.length >= 2) {
-    const best = scored[0]!, worst = scored.at(-1)!;
+  const ends = bestWorst(r.rows);
+  if (ends) {
+    const { best, worst } = ends;
     t += `\n\n🏆 Beste: ${esc(best.habit.label)} (${best.pct}%) · 🔻 Schwächste: ${esc(worst.habit.label)} (${worst.pct}%)`;
   }
   if (!r.byDay) {
@@ -191,7 +194,19 @@ export async function statsFor(cid: number, title: string, from: string, to: str
     exercisesByDay: await exerciseProgress(getPool(), cid, from, to),
     cardioByDay: await cardioByDay(getPool(), cid, from, to),
   });
-  return formatStats(title, r, await cardioSummary(getPool(), cid, from, to), (await cycleLine(cid, today)) ?? undefined);
+  const text = formatStats(title, r, await cardioSummary(getPool(), cid, from, to), (await cycleLine(cid, today)) ?? undefined);
+  return text + (await instaLine(cid, from, to, today, s));
+}
+
+/** 📸 Instagram pro Tag als eine Zeile (💬/👋 nur mit Tracker, ❤️ nur Admin) */
+async function instaLine(cid: number, from: string, to: string, today: string, s: PlannerSettings) {
+  const range = dailyRange(from, to, today); // freie Tage auch vor dem Zeitraum (Serie)
+  const paused = await pausedDays(getPool(), cid, s, range.start, range.end, today);
+  const tg = (await getPool().query('SELECT telegram_user_id FROM core.customers WHERE id = $1', [cid])).rows[0]?.telegram_user_id;
+  const admin = !!tg && Number(tg) === config.adminId;
+  const tracker = admin || (await hasModule(getPool(), cid, 'instagram_api'));
+  const line = dailyLine(await dailyView(getPool(), cid, today, from, to, { tracker, admin, paused }), from === to);
+  return line ? `\n\n${esc(line)}` : '';
 }
 
 /** Arbeit: eine bloße Zahl sind Stunden (7,5 = 7 Std 30 Min), sonst Minuten */
@@ -533,8 +548,8 @@ planner.command('stats', async (ctx) => {
   }
   const kind = k.startsWith('w') ? 'woche' : k.startsWith('m') ? 'monat' : k.startsWith('j') ? 'jahr' : 'heute';
   const per = currentPeriod(kind, P.now);
-  // Statistik auch als App (Mein Bot auf der Homepage), wenn die Adresse https ist
-  const url = appUrl('/mein-bot');
+  // Statistik auch als App (Fenster Statistik auf der Homepage), wenn die Adresse https ist
+  const url = appUrl('/kalender?tab=statistik');
   const kb = url ? new InlineKeyboard().webApp('📲 In der App öffnen', linkFor(url, ctx.from?.id)) : undefined;
   await ctx.reply(await statsFor(P.cid, per.title, per.from, per.to, P.now.day), { ...html, reply_markup: kb });
 });
@@ -867,8 +882,8 @@ planner.callbackQuery(/^pl:hv:([a-z0-9]{1,20})$/, async (ctx) => {
   if (hs.some((h) => h.key === t.key)) return ctx.answerCallbackQuery({ text: 'Hast du schon ✅' });
   if (hs.length >= 30) return ctx.answerCallbackQuery({ text: 'Maximal 30 Aufgaben', show_alert: true });
   const h = await createHabit(getPool(), P.cid, { key: t.key, label: t.label, min: t.min, max: t.max, category: t.category });
-  if (t.time || t.days) await updateHabit(getPool(), P.cid, h.id, { start_time: t.time ?? null, days: t.days ?? h.days, remind: !!t.time });
+  if (t.time || t.days) await updateHabit(getPool(), P.cid, h.id, { start_time: t.time ?? null, days: t.days ?? h.days, remind: false }); // Erinnerung schaltet man selbst ein
   await ctx.answerCallbackQuery({ text: `${t.emoji} ${t.label} übernommen` });
   const r = await renderTemplates(P.cid);
-  await edit(ctx, r.text + `\n\n✅ <b>${esc(t.label)}</b> ist jetzt in /hustle` + (t.time ? ` (Erinnerung ${t.time}, ändern: /time ${t.key} 10:00 oder /time ${t.key} aus)` : ''), r.kb);
+  await edit(ctx, r.text + `\n\n✅ <b>${esc(t.label)}</b> ist jetzt in /hustle` + (t.time ? ` (⏰ ${t.time}, ohne Erinnerung)\n🔔 Erinnerung einschalten: /time ${t.key} an · mit anderer Uhrzeit: /time ${t.key} 10:00` : ''), r.kb);
 });

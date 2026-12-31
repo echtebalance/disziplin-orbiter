@@ -241,7 +241,7 @@ only.callbackQuery(/^sig:(ok|no):(\d{1,15})$/, async (ctx) => {
       parse_mode: 'HTML', reply_markup: new InlineKeyboard().url('🚀 Jetzt starten', link),
     }).catch(() => {});
   } else if (link) {
-    await ctx.reply(`Die Einladung steht bei ${esc(who)} auf der Webseite unter Mein Bot.\nLink: ${link}`, { link_preview_options: { is_disabled: true } });
+    await ctx.reply(`Die Einladung steht bei ${esc(who)} auf der Webseite unter Statistik.\nLink: ${link}`, { link_preview_options: { is_disabled: true } });
   }
 });
 

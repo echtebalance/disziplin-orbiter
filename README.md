@@ -23,7 +23,7 @@ Der Orbiter ist ein Telegram-Bot, der dir hilft, jeden Tag dranzubleiben. Er lä
 | **Training** | Geführte Einheit Übung für Übung, letzte Werte und Bestwerte, Supersätze, Kraftsätze, Übungen mit Erklärung | `/training` `/verlauf` `/uebung` `/add` |
 | **Trainingsplan** | Pläne im Zyklus (z. B. 3 Tage Training, 1 Pause), Vorgaben je Übung, Import als `.txt` | `/plan` `/modus` |
 | **Gewicht & Statistik** | Körpergewicht, Wochen- und Monatsquote, Wochenbericht | `/gewicht` `/stats` `/stunden` |
-| **Instagram-Export** | Instagram-Datenexport hochladen: wer dir nicht zurückfolgt, Entfolgen-Liste mit Tageslimit, Unfollower, neue Follower, geschützte Accounts, Listen als CSV | `/insta` `/nichtfolger` `/entfolgen` `/unfollower` `/neuefollower` `/igexport` |
+| **Instagram-Export** | Instagram-Datenexport hochladen: wer dir nicht zurückfolgt, Entfolgen-Liste mit Tageslimit und Pausen, Unfollower, neue Follower, geschützte Accounts, Listen als CSV | `/insta` `/nichtfolger` `/entfolgen` `/unfollower` `/neuefollower` `/igexport` |
 | **Instagram-Tracker** *(Extra)* | Über die offizielle Meta-API: aktive Kommentierer, neue Leute, offene Kommentare, wen du vergessen hast | `/status` `/neu` `/unbeantwortet` `/vergessen` |
 | **KI-Antwortvorschläge** *(Extra)* | Fünf Antworten auf offene Kommentare, mit eigenem Gratis-Schlüssel (GroqCloud oder Google Gemini) | `/ki` `/antworten` |
 
@@ -93,7 +93,7 @@ Orbiter is a Telegram bot that helps you stay disciplined every day. We run it o
 | **Training** | Guided session exercise by exercise, last and best values, supersets, power sets, exercises explained | `/training` `/verlauf` `/uebung` `/add` |
 | **Training plan** | Cycle-based plans (e.g. 3 days on, 1 off), targets per exercise, `.txt` import | `/plan` `/modus` |
 | **Weight & stats** | Body weight, weekly and monthly score, weekly report | `/gewicht` `/stats` |
-| **Instagram export** | Upload your Instagram data export: who doesn't follow back, unfollow list with daily limit, unfollowers, new followers, protected accounts, CSV lists | `/insta` `/entfolgen` `/neuefollower` |
+| **Instagram export** | Upload your Instagram data export: who doesn't follow back, unfollow list with daily limit and pauses, unfollowers, new followers, protected accounts, CSV lists | `/insta` `/entfolgen` `/neuefollower` |
 | **Instagram tracker** *(extra)* | Via the official Meta API: active commenters, new people, open comments | `/status` `/neu` `/unbeantwortet` |
 | **AI reply suggestions** *(extra)* | Five replies to open comments, using your own free key (GroqCloud or Google Gemini) | `/ki` `/antworten` |
 

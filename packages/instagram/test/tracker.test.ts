@@ -6,9 +6,10 @@ import type pg from 'pg';
 import { getPool, closePool } from '@echte-balance/db';
 import { getOrCreateAccount } from '../src/snapshots.ts';
 import { connectAccount, getApiAccount, syncComments } from '../src/comments.ts';
+import { trackerToday } from '../src/console.ts';
 import type { IgComment, IgMedia, MetaClient } from '../src/meta-api.ts';
 import {
-  syncIfStale, trackerView, trackerSnooze, trackerUnsnooze, trackerDismiss, setTrackerNotify, neglectRules,
+  syncIfStale, trackerView, trackerSnooze, trackerUnsnooze, trackerIgnore, trackerUnignore, trackerDismiss, setTrackerNotify, neglectRules,
 } from '../src/tracker.ts';
 
 const skip = !process.env.DATABASE_URL && 'DATABASE_URL fehlt';
@@ -77,6 +78,23 @@ test('Übersicht, zurückkommentiert, zurückholen, ignorieren', { skip }, () =>
     assert.equal(await trackerDismiss(db, cid, '4'), true);
     assert.equal(await trackerDismiss(db, cid, "1' OR 1=1"), false);
     assert.equal((await trackerView(db, cid)).unanswered.length, open - 1);
+    assert.equal((await trackerView(db, cid)).top.length, 2, 'nur der Kommentar ist weg, die Person bleibt');
+
+    // 🙈 gilt für die Person
+    assert.equal(await trackerIgnore(db, cid, '@Anna'), true);
+    assert.equal(await trackerIgnore(db, cid, 'kein name!'), false);
+    assert.equal(await trackerIgnore(db, cid, undefined), false);
+    v = await trackerView(db, cid);
+    assert.deepEqual([v.top.map((t) => t.username), v.snoozedCount, v.neglected, v.unanswered, v.unansweredTotal], [['ben'], 0, [], [], 0]);
+    assert.deepEqual(v.newcomers.map((n) => n.username), ['ben']);
+    assert.deepEqual(v.ignored.map((i) => [i.username, i.open, typeof i.at]), [['anna', open - 1, 'string']]);
+    assert.deepEqual((await trackerView(db, cid, { part: 'people' })).ignored, []);
+    const day = await trackerToday(db, cid, 'Europe/Vienna', true, ['comments', 'people']); // „Dein Tag“ und 🤖-Kasten
+    assert.deepEqual([day.comments, day.people?.top.map((p) => p.username), day.people?.waiting], [{ count: 0, oldest: null }, ['ben'], 0]);
+    assert.equal(await trackerUnignore(db, cid, 'anna'), true);
+    assert.equal(await trackerUnignore(db, cid, 'anna'), false);
+    v = await trackerView(db, cid);
+    assert.deepEqual([v.ignored, v.unansweredTotal, v.top.length], [[], open - 1, 2]);
   }));
 
 test('tägliche Nachricht einstellen wie /benachrichtigung', { skip }, () =>

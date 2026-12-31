@@ -43,7 +43,7 @@ export interface PlanText {
 
 export class PlanTextError extends Error {}
 
-const LIMITS = { lines: 400, days: 7, exercisesPerDay: 25, sets: 15, name: 40, exercise: 60 };
+const LIMITS = { lines: 400, line: 500, days: 7, exercisesPerDay: 25, sets: 15, name: 40, exercise: 60 };
 const NUM = String.raw`\d+(?:[.,]\d+)?`;
 const REPS = String.raw`\d{1,3}(?:\s*-\s*\d{1,3})?\s*s?`;
 const num = (s: string) => parseFloat(s.replace(',', '.'));
@@ -93,6 +93,9 @@ export function parseTargets(spec: string): { targets: TargetSet[]; bodyweight: 
 export function parsePlanText(text: string, fallbackName = 'Importierter Plan'): PlanText {
   const lines = text.replace(/^﻿/, '').split(/\r?\n/);
   if (lines.length > LIMITS.lines) throw new PlanTextError(`Die Datei ist zu lang (max. ${LIMITS.lines} Zeilen).`);
+  // Sehr lange Zeilen hielten den Bot sekundenlang an
+  const long = lines.findIndex((l) => l.length > LIMITS.line);
+  if (long >= 0) throw new PlanTextError(`Zeile ${long + 1} ist zu lang (max. ${LIMITS.line} Zeichen).`);
   let name = '';
   let cycle: [number, number] | null = null;
   let restOnly: number | null = null;

@@ -11,11 +11,11 @@ import {
 } from '@echte-balance/instagram/tracker';
 import {
   apiCallLogger, apiCallStats, apiCallsPerAccount,
-  connectAccount, disconnectAccount, dismissComment, getApiAccount, listSnoozed, neglectedCommenters,
-  newCommenters, snooze, topCommenters, unansweredComments, unsnooze, SNOOZE_DAYS,
+  commentedNonFollowers, connectAccount, disconnectAccount, dismissComment, getApiAccount, ignoreCommenter, listIgnored, listSnoozed,
+  neglectedCommenters, newCommenters, snooze, topCommenters, unansweredComments, unignoreCommenter, unsnooze, wantsOldest, SNOOZE_DAYS,
   type ApiAccount, type NeglectRules, type OpenComment,
 } from '@echte-balance/instagram/comments';
-import { getOrCreateAccount, openNonFollowers } from '@echte-balance/instagram/snapshots';
+import { getOrCreateAccount } from '@echte-balance/instagram/snapshots';
 import { connectWithToken, tokenValidity } from '@echte-balance/instagram/connect';
 import { profileUrl } from '@echte-balance/instagram/csv';
 import { config } from './config.ts';
@@ -123,13 +123,13 @@ instagramApi.on('message:text', async (ctx, next) => {
     wait.message_id,
     `✅ Verbunden mit <b>@${esc(c.username)}</b>.\n${tokenValidity(c.expiresAt, c.kind)}\n` +
       (r.ok ? 'Kommentare der neuesten Beiträge sind geladen.\n\n' : `⚠️ ${esc(r.message)}\n\n`) +
-      'Jetzt ausprobieren: /status · /unbeantwortet · /benachrichtigung\nAlles auch auf der Seite unter Mein Bot › Tracker.',
+      'Jetzt ausprobieren: /status · /unbeantwortet · /benachrichtigung\nAlles auch auf der Seite unter Tracker.',
     html,
   );
 });
 
 instagramApi.command('trennen', async (ctx) => {
-  await ctx.reply('Instagram-Verbindung trennen? Der Token und alle geladenen Beiträge und Kommentare werden gelöscht. Deine Export-Daten bleiben.', {
+  await ctx.reply('Instagram-Verbindung trennen? Der Token, alle geladenen Beiträge und Kommentare und deine Liste der Ignorierten werden gelöscht. Deine Export-Daten bleiben.', {
     reply_markup: new InlineKeyboard().text('🔌 Ja, trennen', 'ia:disc').text('Abbrechen', 'ia:keep'),
   });
 });
@@ -156,7 +156,8 @@ instagramApi.command('status', async (ctx) => {
   if (!acc) return;
   const { active, snoozedCount } = await topCommenters(getPool(), acc.id, postLimit);
   if (!active.length) {
-    return ctx.reply(snoozedCount ? 'Alle aktiven Kommentierer sind gerade ausgeblendet (schon zurückkommentiert). /snoozed' : 'Noch keine Kommentare in den letzten Beiträgen.');
+    if (snoozedCount) return ctx.reply('Alle aktiven Kommentierer sind gerade ausgeblendet (schon zurückkommentiert). /snoozed');
+    return ctx.reply((await listIgnored(getPool(), acc.id)).length ? 'Gerade niemand. Wen du ignorierst, siehst du mit /snoozed.' : 'Noch keine Kommentare in den letzten Beiträgen.');
   }
   const shown = active.slice(0, topN);
   const kb = new InlineKeyboard();
@@ -167,7 +168,7 @@ instagramApi.command('status', async (ctx) => {
     `💬 <b>Wer kommentiert bei dir</b> (letzte ${postLimit} Beiträge)\n` +
       (snoozedCount ? `<i>${snoozedCount} ausgeblendet, weil schon zurückkommentiert (/snoozed)</i>\n` : '') +
       `\n${shown.map((c, i) => `${i + 1}. ${link(c.username)} - ${c.count}× kommentiert`).join('\n')}\n\n` +
-      `Hinterlass ihnen auch einen Kommentar und tippe dann auf den Namen. Er wird ${SNOOZE_DAYS} Tage ausgeblendet.` +
+      `Hinterlass ihnen auch einen Kommentar und tippe dann auf den Namen. Er wird ${SNOOZE_DAYS} Tage ausgeblendet.\nBots und Spam: in /unbeantwortet auf 🙈 tippen, dann fehlen sie auch hier.` +
       (waiting ? `\n\n⏳ ${waiting} aktive ${waiting === 1 ? 'Kommentierer wartet' : 'Kommentierer warten'} seit über ${rules.afterDays} Tagen auf dich: /vergessen` : ''),
     { ...html, reply_markup: kb },
   );
@@ -185,23 +186,47 @@ instagramApi.callbackQuery(/^ia:c:([a-z0-9._]{1,30})$/, async (ctx) => {
 });
 instagramApi.callbackQuery('ia:noop', (ctx) => ctx.answerCallbackQuery());
 
+/** So viele Namen je Liste in /snoozed (eine Nachricht hat höchstens 4096 Zeichen und 100 Knöpfe) */
+const HIDDEN_MAX = 30;
+
+// Zwei Listen: 💤 zurückkommentiert (kommt von selbst wieder) und 🙈 ignoriert (bis man sie wieder anzeigt)
 instagramApi.command('snoozed', async (ctx) => {
   if (!(await requireUnlocked(ctx))) return;
-  const rows = await listSnoozed(getPool(), await account(ctx));
-  if (!rows.length) return ctx.reply('Gerade ist niemand ausgeblendet.');
+  const accountId = await account(ctx);
+  const snoozed = await listSnoozed(getPool(), accountId);
+  const ignored = await listIgnored(getPool(), accountId);
+  if (!snoozed.length && !ignored.length) return ctx.reply('Gerade ist niemand ausgeblendet oder ignoriert.');
   const kb = new InlineKeyboard();
-  rows.forEach((r, i) => kb.text(`↩️ ${i + 1}. ${r.username}`.slice(0, 40), `ia:u:${r.username}`).row());
+  snoozed.slice(0, HIDDEN_MAX).forEach((r, i) => kb.text(`↩️ ${i + 1}. ${r.username} zurückholen`.slice(0, 40), `ia:u:${r.username}`).row());
+  ignored.slice(0, HIDDEN_MAX).forEach((r, i) => kb.text(`👁 ${i + 1}. ${r.username} wieder anzeigen`.slice(0, 40), `ia:v:${r.username}`).row());
   const hours = (d: Date) => Math.max(0, Math.round((new Date(d).getTime() - Date.now()) / 3_600_000));
+  const part = (title: string, lines: string[]) =>
+    `<b>${title}</b> (${lines.length})\n${lines.slice(0, HIDDEN_MAX).map((l, i) => `${i + 1}. ${l}`).join('\n')}` +
+    (lines.length > HIDDEN_MAX ? `\n… und ${lines.length - HIDDEN_MAX} weitere, zurückholen mit /unsnooze name` : '');
   await ctx.reply(
-    `Ausgeblendet (${rows.length}):\n${rows.map((r, i) => `${i + 1}. ${link(r.username)} - noch ${hours(r.snoozed_until)} h`).join('\n')}\n\nAntippen holt sie sofort zurück.`,
+    [
+      snoozed.length ? part('💤 Zurückkommentiert', snoozed.map((r) => `${link(r.username)} - noch ${hours(r.snoozed_until)} h ausgeblendet`)) : '',
+      ignored.length ? part('🙈 Ignoriert', ignored.map((r) => link(r.username) + (r.open ? ` - ${r.open} ${r.open === 1 ? 'offener Kommentar' : 'offene Kommentare'}` : ''))) : '',
+      'Antippen holt sie sofort zurück.',
+    ].filter(Boolean).join('\n\n'),
     { ...html, reply_markup: kb },
   );
 });
 
 instagramApi.callbackQuery(/^ia:u:([a-z0-9._]{1,30})$/, async (ctx) => {
   if (!(await unlocked(ctx.customer!.id, ctx.from.id))) return ctx.answerCallbackQuery();
-  await unsnooze(getPool(), await account(ctx), ctx.match[1]!);
+  const accountId = await account(ctx);
+  await unsnooze(getPool(), accountId, ctx.match[1]!);
+  await unignoreCommenter(getPool(), accountId, ctx.match[1]!); // inzwischen ignoriert? Dann auch das aufheben (wie /unsnooze)
   await ctx.answerCallbackQuery({ text: `${ctx.match[1]} wieder sichtbar ↩️` });
+});
+
+instagramApi.callbackQuery(/^ia:v:([a-z0-9._]{1,30})$/, async (ctx) => {
+  if (!(await unlocked(ctx.customer!.id, ctx.from.id))) return ctx.answerCallbackQuery();
+  const accountId = await account(ctx);
+  await unignoreCommenter(getPool(), accountId, ctx.match[1]!);
+  await unsnooze(getPool(), accountId, ctx.match[1]!); // vorher schon zurückkommentiert? Dann stünde sie sonst weiter nicht in /status
+  await ctx.answerCallbackQuery({ text: `${ctx.match[1]} wird wieder angezeigt 👁` });
 });
 
 // Aktive Kommentierer, bei denen du dich lange nicht gemeldet hast
@@ -225,7 +250,11 @@ instagramApi.command('unsnooze', async (ctx) => {
   if (!(await requireUnlocked(ctx))) return;
   const name = String(ctx.match ?? '').trim();
   if (!name) return ctx.reply('Nutzung: /unsnooze username');
-  await ctx.reply((await unsnooze(getPool(), await account(ctx), name)) ? `✅ ${name} wieder sichtbar.` : `${name} war nicht ausgeblendet.`);
+  const accountId = await account(ctx);
+  // zurückkommentiert, ignoriert oder beides
+  const snoozed = await unsnooze(getPool(), accountId, name);
+  const ignored = await unignoreCommenter(getPool(), accountId, name);
+  await ctx.reply(snoozed || ignored ? `✅ ${name} wieder sichtbar.` : `${name} war nicht ausgeblendet oder ignoriert.`);
 });
 
 // ---------- Unbeantwortete Kommentare ----------
@@ -246,24 +275,52 @@ export function unansweredText(list: OpenComment[], title: string, max = 15): st
   return `${title}\n\n${lines.join('\n')}` + (list.length > max ? `\n\n… und ${list.length - max} weitere` : '');
 }
 
+/** Knöpfe unter /unbeantwortet: 🙈 einmal je Person, dazu bei jedem Kommentar „✓ nur diesen“ */
+export function unansweredKb(list: OpenComment[], max = 10): InlineKeyboard {
+  const kb = new InlineKeyboard();
+  const seen = new Set<string>();
+  list.slice(0, max).forEach((c, i) => {
+    const user = c.username.toLowerCase();
+    if (seen.has(user)) kb.text(`✓ ${i + 1}. ${user}, nur diesen`.slice(0, 40), `ia:d:${c.commentId}`).row();
+    else kb.text(`🙈 ${i + 1}. ${user} ignorieren`.slice(0, 40), `ia:i:${user}`).text('✓ nur diesen', `ia:d:${c.commentId}`).row();
+    seen.add(user);
+  });
+  return kb;
+}
+
 instagramApi.command(['unbeantwortet', 'replies'], async (ctx) => {
   const acc = await synced(ctx);
   if (!acc) return;
-  const list = await unansweredComments(getPool(), acc.id, 1000); // alle zählen, gezeigt werden die neuesten
+  // alle zählen, gezeigt werden die neuesten (mit „alt“ die ältesten)
+  const old = wantsOldest(ctx.match);
+  const list = await unansweredComments(getPool(), acc.id, 1000, old ? 'old' : 'new');
   if (!list.length) return ctx.reply('✅ Keine unbeantworteten Kommentare in deinen neuesten Beiträgen.');
-  const kb = new InlineKeyboard();
-  list.slice(0, 10).forEach((c, i) => kb.text(`🙈 ${i + 1}. ${c.username} ignorieren`.slice(0, 40), `ia:d:${c.commentId}`).row());
   await ctx.reply(
     unansweredText(list, `📬 <b>${openCount(list.length)}</b> (ohne reine Emojis)`) +
-      '\n\nSobald du auf Instagram antwortest, verschwindet der Kommentar beim nächsten Abgleich. Nicht antworten wollen: 🙈',
-    { ...html, reply_markup: kb },
+      '\n\nSobald du auf Instagram antwortest, verschwindet der Kommentar beim nächsten Abgleich.\n' +
+      '🙈 blendet alle Kommentare der Person aus, auch in /status (zurückholen: /snoozed). ✓ erledigt nur diesen Kommentar.' +
+      (old ? '' : '\nÄlteste zuerst: /unbeantwortet alt'),
+    { ...html, reply_markup: unansweredKb(list) },
   );
 });
 
+// 🙈 gilt für die Person
+instagramApi.callbackQuery(/^ia:i:([a-z0-9._]{1,30})$/, async (ctx) => {
+  if (!(await unlocked(ctx.customer!.id, ctx.from.id))) return ctx.answerCallbackQuery();
+  const user = ctx.match[1]!;
+  await ignoreCommenter(getPool(), await account(ctx), user);
+  await ctx.answerCallbackQuery({ text: `🙈 ${user} ignoriert. Zurückholen: /snoozed` });
+  const rows = (ctx.callbackQuery.message?.reply_markup?.inline_keyboard ?? []).map((row) =>
+    row.map((b) => ('callback_data' in b && b.callback_data === `ia:i:${user}` ? { text: `🙈 ${user} ignoriert`, callback_data: 'ia:noop' } : b)),
+  );
+  await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: rows as any } }).catch(() => {});
+});
+
+// ✓ nur dieser eine Kommentar (so auch der Knopf 🙈 in Nachrichten von früher)
 instagramApi.callbackQuery(/^ia:d:([0-9_]{1,40})$/, async (ctx) => {
   if (!(await unlocked(ctx.customer!.id, ctx.from.id))) return ctx.answerCallbackQuery();
   await dismissComment(getPool(), await account(ctx), ctx.match[1]!);
-  await ctx.answerCallbackQuery({ text: '🙈 Wird nicht mehr angezeigt' });
+  await ctx.answerCallbackQuery({ text: '✓ Dieser Kommentar wird nicht mehr angezeigt' });
 });
 
 // Eine tägliche Nachricht zur gewählten Uhrzeit mit zwei Teilen, einzeln abschaltbar:
@@ -319,11 +376,11 @@ instagramApi.command('benachrichtigung', async (ctx) => {
 instagramApi.command('kommentierer', async (ctx) => {
   const acc = await synced(ctx);
   if (!acc) return;
-  const rows = (await openNonFollowers(getPool(), acc.id)).filter((r) => r.commented);
+  const rows = await commentedNonFollowers(getPool(), acc.id);
   if (!rows.length) return ctx.reply('Keine Nicht-Follower, die kommentiert haben (oder noch kein Export importiert: /insta).');
   await ctx.reply(
     `💬 Folgen dir nicht zurück, haben aber kommentiert: ${rows.length}\n\n` +
-      rows.slice(0, 50).map((r, i) => `${i + 1}. ${link(r.username)}`).join('\n') +
+      rows.slice(0, 50).map((u, i) => `${i + 1}. ${link(u)}`).join('\n') +
       (rows.length > 50 ? `\n… und ${rows.length - 50} weitere` : '') +
       '\n\nDiese werden bei /entfolgen nie vorgeschlagen.',
     html,

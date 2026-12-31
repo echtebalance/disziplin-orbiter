@@ -6,15 +6,15 @@ import { getPool } from '@echte-balance/db';
 import { hasModule } from '@echte-balance/core/customers';
 import { nowIn } from '@echte-balance/planner/time';
 import {
-  AiError, buildMessages, cachedSuggestions, createAiClient, deleteAiConfig, detectProvider, getAiConfig, listAiKeys, parseSuggestions,
+  AiError, buildMessages, cachedSuggestions, deleteAiConfig, detectProvider, getAiConfig, listAiKeys, parseSuggestions,
   saveAiConfig, setActiveProvider, storeSuggestions, takeUsage, updateAiConfig, DEFAULT_STYLE, PROVIDERS, type Provider,
 } from '@echte-balance/instagram/ai';
-import { saveAiKey } from '@echte-balance/instagram/connect';
+import { aiModels, changeAiModel, saveAiKey } from '@echte-balance/instagram/connect';
 import {
   askAi as sharedAskAi, forgetTempModel, openComment as sharedOpenComment, suggestFor as sharedSuggestFor,
 } from '@echte-balance/instagram/suggest';
 import {
-  getApiAccount, setImageText, threadHistory, unansweredComments, type OpenComment,
+  getApiAccount, setImageText, threadHistory, unansweredComments, wantsOldest, type OpenComment,
 } from '@echte-balance/instagram/comments';
 import { getOrCreateAccount } from '@echte-balance/instagram/snapshots';
 import { config } from './config.ts';
@@ -82,13 +82,18 @@ aiReplies.command('ki', async (ctx) => {
   }
   if (sub === 'modell') {
     if (!cfg) return ctx.reply('Zuerst einen KI-Schlüssel verbinden: /ki');
-    const client = createAiClient(cfg.provider, cfg.key, null);
+    const label = PROVIDERS[cfg.provider].label;
     if (!rest[0]) {
-      const ids = await client.models().catch(() => [] as string[]);
-      return ctx.reply(`Aktuelles Modell: <code>${esc(cfg.model)}</code>\n\nVerfügbar (Auszug):\n${ids.slice(0, 15).map((i) => `<code>${esc(i.replace(/^models\//, ''))}</code>`).join('\n')}\n\nWechseln: /ki modell NAME`, html);
+      const l = await aiModels(getPool(), cid, cfg.provider, config.tokenKey);
+      const list = l.ok ? l.models.slice(0, 25).map((i) => `<code>${esc(i)}</code>`).join('\n') : esc(l.message);
+      return ctx.reply(`Aktuelles Modell (${esc(label)}): <code>${esc(cfg.model)}</code>\n\nVerfügbar:\n${list}\n\nWechseln: /ki modell NAME`, html);
     }
-    await updateAiConfig(getPool(), cid, { model: rest[0] });
-    return ctx.reply(`✅ Modell: ${rest[0]}`);
+    const r = await changeAiModel(getPool(), cid, cfg.provider, rest[0], config.tokenKey);
+    if (!r.ok) {
+      const more = 'models' in r && r.models?.length ? `\n\nVerfügbar:\n${r.models.slice(0, 25).map((i) => `<code>${esc(i)}</code>`).join('\n')}` : '';
+      return ctx.reply(esc(r.message) + more, html);
+    }
+    return ctx.reply(`✅ Modell bei ${label}: ${r.model}. Neue Vorschläge kommen ab jetzt davon.`);
   }
   if (sub === 'trennen') {
     const which = rest[0] ? providerByName(rest[0]) : undefined;
@@ -129,7 +134,7 @@ async function kiOverview(cid: number) {
     `🤖 <b>KI-Antwortvorschläge</b>\n\n<b>Gespeicherte Schlüssel</b>\n` +
     keys.map((k) => `${k.active ? '✅' : '▫️'} ${PROVIDERS[k.provider].label} · <code>${esc(k.model)}</code>${k.active ? ' (aktiv)' : ''}`).join('\n') +
     (keys.length > 1 ? '\n<i>Ist der aktive überlastet, springt der andere automatisch ein.</i>' : '\n<i>Tipp: Speicher einen zweiten Anbieter als Ersatz, falls einer überlastet ist.</i>') +
-    '\n\n/antworten - Vorschläge für deine neuesten unbeantworteten Kommentare\n' +
+    '\n\n/antworten - Vorschläge für deine neuesten unbeantworteten Kommentare (/antworten alt: älteste zuerst)\n' +
     '/ki stil … - deinen Schreibstil festlegen\n/ki modell - Modell des aktiven Anbieters ansehen oder wechseln\n' +
     '/ki trennen [anbieter] - einen oder alle Schlüssel löschen\n\n' +
     'Neuen Schlüssel einfach als Nachricht schicken. Er ersetzt nur den Schlüssel desselben Anbieters.'
@@ -207,13 +212,16 @@ aiReplies.command(['antworten', 'replies'], async (ctx, next) => {
     const accountId = await getOrCreateAccount(getPool(), cid);
     const sync = await ensureSynced(accountId);
     if (!sync.ok) return ctx.reply(sync.message, html);
-    const all = await unansweredComments(getPool(), accountId, 1000);
+    // /antworten alt: älteste zuerst
+    const old = wantsOldest(ctx.match);
+    const all = await unansweredComments(getPool(), accountId, 1000, old ? 'old' : 'new');
     if (!all.length) return ctx.reply('✅ Keine unbeantworteten Kommentare - nichts zu tun.');
     const page = all.slice(0, PER_RUN);
     await ctx.reply(
       all.length === 1
         ? '🤖 1 unbeantworteter Kommentar. Ich erstelle Vorschläge …'
-        : `🤖 ${all.length} unbeantwortete Kommentare. Ich erstelle Vorschläge für die ${page.length} neuesten …`,
+        : `🤖 ${all.length} unbeantwortete Kommentare. Ich erstelle Vorschläge für die ${page.length} ${old ? 'ältesten' : 'neuesten'} …` +
+          (old ? '' : '\nÄlteste zuerst: /antworten alt'),
     );
     const day = nowIn(ctx.customer!.timezone).day;
     for (const c of page) {
@@ -227,8 +235,8 @@ aiReplies.command(['antworten', 'replies'], async (ctx, next) => {
     }
     if (all.length > page.length) {
       await ctx.reply(
-        `Noch ${all.length - page.length} weitere offen. Nach dem Antworten auf Instagram einfach nochmal /antworten.\n` +
-          'Kommentare, auf die du nicht antworten willst, blendest du in /unbeantwortet mit 🙈 aus.',
+        `Noch ${all.length - page.length} weitere offen. Nach dem Antworten auf Instagram einfach nochmal /antworten${old ? ' alt' : ''}.\n` +
+          'Nicht antworten wollen? In /unbeantwortet blendet 🙈 die ganze Person aus und ✓ nur diesen Kommentar.',
       );
     }
   } finally {

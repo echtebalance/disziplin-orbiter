@@ -12,7 +12,10 @@
     "./console": "./src/console.ts",
     "./tracker": "./src/tracker.ts",
     "./suggest": "./src/suggest.ts",
-    "./connect": "./src/connect.ts"
+    "./connect": "./src/connect.ts",
+    "./activity": "./src/activity.ts",
+    "./daily": "./src/daily.ts",
+    "./unfollow": "./src/unfollow.ts"
   },
   "dependencies": {
     "@echte-balance/core": "*",

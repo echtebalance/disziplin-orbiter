@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import type pg from 'pg';
 import { getPool, closePool } from '@echte-balance/db';
-import { getOrCreateAccount, importSnapshot } from '../src/snapshots.ts';
+import { getOrCreateAccount, importSnapshot, markCleanup } from '../src/snapshots.ts';
 import { igOverview, igMark, igUndo, igRecentMarks, igProtected, igRestart, igImportZip, igSaveJson, igImportPending, DAILY_LIMIT, TODAY_FIELDS, trackerToday } from '../src/console.ts';
 import { connectAccount } from '../src/comments.ts';
 import { trackerSnooze } from '../src/tracker.ts';
@@ -89,8 +89,9 @@ test('abhaken, behalten, rückgängig und Tageslimit', { skip }, () =>
     assert.deepEqual(await igMark(c, cid, TZ, 'fan', 'unfollowed'), { ok: false, reason: 'unknown' }, 'folgt zurück, steht nicht in der Liste');
     assert.deepEqual(await igMark(c, cid, TZ, 'user0', 'weg'), { ok: false, reason: 'name' });
     assert.deepEqual(await igMark(c, cid, TZ, '@User0', 'keep'), { ok: true }, '@ und Großschreibung egal');
-    for (const u of many.slice(1, DAILY_LIMIT + 1)) assert.ok((await igMark(c, cid, TZ, u, 'unfollowed')).ok);
-    assert.deepEqual(await igMark(c, cid, TZ, many.at(-1), 'unfollowed'), { ok: false, reason: 'limit' });
+    // die Pause nach 5 steht in unfollow.test.ts, hier zählt nur der Tag
+    for (const u of many.slice(1, DAILY_LIMIT + 1)) await markCleanup(c, acc, u, 'unfollowed');
+    assert.deepEqual(await igMark(c, cid, TZ, many.at(-1), 'unfollowed'), { ok: false, reason: 'day', text: 'Für heute genug (20 am Tag). Morgen geht es weiter.' });
     assert.ok((await igMark(c, cid, TZ, many.at(-1), 'keep')).ok, 'behalten zählt nicht ins Limit');
 
     const after = await igOverview(c, cid, TZ);

@@ -49,6 +49,9 @@ test('Zyklus passt nicht zur Anzahl der Tage → Hinweis', () => {
 
 test('Fehler bei leerer oder zu großer Datei', () => {
   assert.throws(() => parsePlanText('# nur Kommentar\n\n'), PlanTextError);
+  const from = Date.now();
+  assert.throws(() => parsePlanText(`Tag 1\n${' '.repeat(60_000)}x`), /Zeile 2 ist zu lang/);
+  assert.ok(Date.now() - from < 500);
   const many = Array.from({ length: 8 }, (_, i) => `Tag ${i + 1}\nX: 3x10`).join('\n');
   assert.throws(() => parsePlanText(many), /Maximal 7 Trainingstage/);
 });

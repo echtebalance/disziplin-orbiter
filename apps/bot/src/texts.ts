@@ -108,7 +108,7 @@ export const texts = {
     `Training mit Plan, Habits und Side-Hustle mit Erinnerungen, Instagram im Griff und ein Wochenbericht, ` +
     `der dir ehrlich zeigt, ob du durchziehst.\n\n` +
     `✨ <b>Ein Klick und du bist dabei:</b> Tippe auf „✨ Konto aktivieren“. Deine Telegram-Anmeldung ist der Spam-Schutz, ` +
-    `eine Einladung brauchst du nicht mehr. Alles geht danach auch auf der Seite (Kalender, Mein Bot), ` +
+    `eine Einladung brauchst du nicht mehr. Alles geht danach auch auf der Seite (Habits, Kalender, Statistik), ` +
     `hier bekommst du deine Erinnerungen.\n\n` +
     `Du hast einen Code? Dann so: <code>/start DEINCODE</code>
 
@@ -170,7 +170,7 @@ export const texts = {
       '/insta - Übersicht und Anleitung zum Export',
       '/import - hochgeladene Einzeldateien einlesen',
       '/nichtfolger - wer dir nicht zurückfolgt',
-      '/entfolgen - 5er-Blöcke zum Abhaken, max. 20 pro Tag',
+      '/entfolgen - höchstens 5 in Folge und 20 pro Tag · /entfolgen an oder aus: Erinnerungen',
       '/igundo [name] - Abhaken rückgängig machen (auch 🔒 Schutz aufheben)',
       '/unfollower - wer dir nicht mehr folgt (seit dem letzten Export)',
       '/neuefollower - wer dir neu folgt',
@@ -179,15 +179,15 @@ export const texts = {
       '<b>Instagram mit Meta-API</b> 🔓 (Freischaltung)',
       '/meta - Anleitung Meta-App · /verbinden · /trennen',
       '/status [Beiträge] - wer bei dir kommentiert (zum Zurückkommentieren)',
-      '/snoozed · /unsnooze name - ausgeblendete Kommentierer',
+      '/snoozed · /unsnooze name - zurückkommentierte und ignorierte Leute wieder anzeigen',
       '/vergessen - aktive Kommentierer, bei denen du dich lange nicht gemeldet hast',
-      '/unbeantwortet - Kommentare mit Text ohne deine Antwort',
+      '/unbeantwortet - Kommentare mit Text ohne deine Antwort (🙈 = Person ignorieren)',
       '/benachrichtigung 19:00|aus - tägliche Erinnerung an offene Kommentare',
       '/neu [Tage] - neue Kommentierer · /kommentierer - Nicht-Follower mit Kommentar',
       '/apicalls - wie viele Anfragen an Meta gehen',
       '',
       '<b>KI-Antworten</b> 🔓 (mit dem Instagram-Tracker)',
-      '/ki - KI verbinden (kostenlos) · /antworten - 5 Vorschläge je Kommentar',
+      '/ki - KI verbinden (kostenlos) · /antworten - 5 Vorschläge je Kommentar (/antworten alt: älteste zuerst)',
       '',
       '<b>Planer</b>',
       '/hustle - heutige Aufgaben abhaken',

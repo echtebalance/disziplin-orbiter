@@ -330,12 +330,12 @@ export async function deleteLogs(db: Queryable, customerId: number, day: string,
   return r.rowCount ?? 0;
 }
 
-export async function countVacationDays(db: Queryable, customerId: number, from: string, to: string) {
-  const { rows } = await db.query(
-    'SELECT count(*)::int AS n FROM planner.vacation_days WHERE customer_id = $1 AND day BETWEEN $2 AND $3',
-    [customerId, from, to],
-  );
-  return rows[0].n as number;
+/** Eingetragene Urlaubstage im Zeitraum */
+export async function vacationDaysBetween(db: Queryable, customerId: number, from: string, to: string): Promise<string[]> {
+  const { rows } = await db.query('SELECT day FROM planner.vacation_days WHERE customer_id = $1 AND day BETWEEN $2 AND $3', [
+    customerId, from, to,
+  ]);
+  return rows.map((r) => r.day as string);
 }
 
 // ---------- Termine ----------

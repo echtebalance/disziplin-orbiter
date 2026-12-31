@@ -11,7 +11,7 @@
 // eine Aufgabe mit 200 % keine andere aus.
 import type { Queryable } from '@echte-balance/db';
 import { addDays, dayNum, dd, dowOf, numDay, weekStart, type LocalNow } from './time.ts';
-import { countVacationDays, firstLogDays, goalOf, runsOnFree, listHabits, logsBetween, getSettings, pausedDays, type Habit, type LogEntry } from './store.ts';
+import { firstLogDays, goalOf, runsOnFree, listHabits, logsBetween, getSettings, pausedDays, vacationDaysBetween, type Habit, type LogEntry } from './store.ts';
 
 export type ScoreMode = 'time' | 'weekly' | 'exercises';
 
@@ -28,6 +28,12 @@ export interface HabitStat {
   pct: number | null; // ohne Obergrenze
   exDone: number; // Training: abgeschlossene Übungen
   exPlanned: number; // Training: geplante Übungen an Tagen mit Sätzen
+}
+
+/** Beste und schwächste Aufgabe (Bot und Statistik der Seite): nur wo etwas eingetragen ist, erst ab zwei Aufgaben */
+export function bestWorst(rows: HabitStat[]): { best: HabitStat; worst: HabitStat } | null {
+  const scored = rows.filter((x) => x.pct !== null && x.entered).sort((a, b) => b.pct! - a.pct!);
+  return scored.length >= 2 ? { best: scored[0]!, worst: scored.at(-1)! } : null;
 }
 
 export interface StatsResult {
@@ -87,6 +93,26 @@ export async function dayComplete(db: Queryable, customerId: number, day: string
   return due.every((h) => logs.get(h.id) === 'done' || (isTraining(h) && logs.get(h.id) === 'skipped'));
 }
 
+/** Alles aus der Datenbank, was die Wertung braucht; gilt für jeden Zeitraum innerhalb von from bis to */
+export interface StatsData {
+  from: string;
+  to: string;
+  habits: Habit[];
+  logs: LogEntry[];
+  firstLog: Map<number, string>;
+  vacation: string[];
+}
+
+export async function loadStatsData(db: Queryable, customerId: number, from: string, to: string): Promise<StatsData> {
+  return {
+    from, to,
+    habits: await listHabits(db, customerId, true),
+    logs: await logsBetween(db, customerId, from, to),
+    firstLog: await firstLogDays(db, customerId),
+    vacation: await vacationDaysBetween(db, customerId, from, to),
+  };
+}
+
 export async function computeStats(
   db: Queryable,
   customerId: number,
@@ -95,10 +121,15 @@ export async function computeStats(
   today: string,
   opts: StatsOptions = {},
 ): Promise<StatsResult> {
+  return statsFrom(await loadStatsData(db, customerId, from, to), from, to, today, opts);
+}
+
+/** Die Wertung selbst, ohne Datenbank: so rechnet der Kalender einen ganzen Monat Tag für Tag mit einmal geladenen Daten */
+export function statsFrom(data: StatsData, from: string, to: string, today: string, opts: StatsOptions = {}): StatsResult {
+  if (from < data.from || to > data.to) throw new Error(`Wertung ${from} bis ${to}: geladen ist nur ${data.from} bis ${data.to}`);
   const byDay = from === to;
-  const habits = await listHabits(db, customerId, true);
-  const logs = await logsBetween(db, customerId, from, to);
-  const firstLog = await firstLogDays(db, customerId);
+  const { habits, firstLog } = data;
+  const logs = data.logs.filter((l) => l.day >= from && l.day <= to);
   const globalFirst = [...firstLog.values()].sort()[0] ?? today;
   const logByHabit = new Map<number, Map<string, LogEntry>>();
   for (const l of logs) {
@@ -241,7 +272,7 @@ export async function computeStats(
     planned: P, done: D, entered: E, missing: M, totalMinutes: total,
     pct: P ? Math.round(weighted / P) : 0,
     minutesByCategory,
-    vacationDays: await countVacationDays(db, customerId, from, to),
+    vacationDays: data.vacation.filter((d) => d >= from && d <= to).length,
   };
 }
 

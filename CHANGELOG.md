@@ -3,6 +3,27 @@
 Alle wichtigen Änderungen am **BΛLΛNCΣ - Orbiter**. Neueste Version oben.
 All notable changes to **BΛLΛNCΣ - Orbiter**. Newest first.
 
+## [1.0.4] – 2026-12-31
+
+### Neu
+- **Entfolgen in kleinen Schritten**: höchstens 5 in Folge, dann zwei Stunden Pause, weiter höchstens 20 am Tag. Mit verbundenem Instagram auch zwei Stunden Abstand zum eigenen Beitrag.
+- **Erinnerungen ans Entfolgen**, bis zu viermal am Tag: `/entfolgen an` und `/entfolgen aus` (Standard: aus).
+- **Personen ignorieren**: 🙈 in `/unbeantwortet` blendet alle Kommentare einer Person aus, zum Beispiel bei Bots. „✓ nur diesen“ erledigt nur den einen Kommentar. Zurückholen mit `/snoozed` oder `/unsnooze name`.
+- **Älteste zuerst**: `/unbeantwortet alt` und `/antworten alt`.
+- **Instagram pro Tag** in `/stats`: beantwortet, gemeldet und entfolgt, mit Tagesziel und Serie. Gespeichert werden dafür nur Prüfsummen, keine Namen.
+- **KI-Modell wechseln**: `/ki modell` zeigt nur passende Modelle und nimmt nur Namen aus dieser Liste.
+
+### Geändert
+- GroqCloud nutzt jetzt `gpt-oss-120b`, das kann besser Deutsch. Wer dort ein Qwen-Modell hatte, wird mit der Migration umgestellt.
+- Vorlagen für Habits kommen ohne Erinnerung. Einschalten mit `/time name an`.
+
+### Sicherheit und Stabilität
+- Fehlermeldungen im Protokoll enthalten keinen Bot-Schlüssel und keinen Nachrichtentext mehr.
+- Startet die Datenbank neu, läuft der Bot weiter.
+- Engere Grenze für entpackte ZIP-Dateien, und sehr lange Zeilen in Trainingsplänen werden abgelehnt.
+
+Neue Datenbank-Migrationen: `070_insta_aktivitaet.sql`, `071_groq_gpt_oss.sql`, `072_daily_actions.sql`, `077_ignorierte_kommentierer.sql` (`npm run db:migrate`).
+
 ## [1.0.3] – 2026-12-21
 
 ### Neu

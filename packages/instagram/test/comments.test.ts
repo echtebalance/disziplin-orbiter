@@ -4,11 +4,12 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import type pg from 'pg';
 import { getPool, closePool } from '@echte-balance/db';
-import { getOrCreateAccount } from '../src/snapshots.ts';
+import { getOrCreateAccount, importSnapshot, openNonFollowers, unfollowCandidates } from '../src/snapshots.ts';
+import { openComment } from '../src/suggest.ts';
 import {
   apiCallLogger, apiCallStats,
-  connectAccount, disconnectAccount, dismissComment, getApiAccount, neglectedCommenters, readToken, snooze, syncComments, topCommenters,
-  unansweredComments, unsnooze,
+  commentedNonFollowers, connectAccount, disconnectAccount, dismissComment, getApiAccount, ignoreCommenter, listIgnored, listSnoozed,
+  neglectedCommenters, newCommenters, readToken, snooze, syncComments, topCommenters, unansweredComments, unansweredCount, unignoreCommenter, unsnooze,
 } from '../src/comments.ts';
 import type { IgComment, IgMedia, MetaClient } from '../src/meta-api.ts';
 
@@ -169,4 +170,89 @@ test('Ignorieren und Trennen', { skip }, () =>
     assert.equal(await getApiAccount(db, accId), null);
     const left = await db.query('SELECT count(*)::int AS n FROM instagram.comments WHERE account_id = $1', [accId]);
     assert.equal(left.rows[0].n, 0, 'Kommentardaten gelöscht');
+  }));
+
+test('🙈 Person ignorieren: fehlt überall, auch mit neuen Kommentaren; wieder anzeigen bringt die offenen zurück', { skip }, () =>
+  withAccount(async (db, accId) => {
+    const recent = new Date(Date.now() - 2 * 86_400_000).toISOString();
+    const cc = (id: string, u: string, text = 'Stark, wie oft?') => ({ ...c(id, u, text), timestamp: recent });
+    const media = [m('m1', 4)];
+    const comments: Record<string, IgComment[]> = { m1: [cc('s1', 'spam.bot'), cc('s2', 'spam.bot'), cc('s3', 'spam.bot'), cc('a1', 'anna')] };
+    const { client } = fakeClient(media, comments);
+    const sync = async () => syncComments(db, (await getApiAccount(db, accId))!, client);
+    await sync();
+    // Instagram liefert Namen klein, in der Tabelle könnte trotzdem einer mit Großbuchstaben stehen
+    await db.query(`UPDATE instagram.comments SET username = 'Spam.Bot' WHERE account_id = $1 AND comment_id = 's2'`, [accId]);
+    // beiden folgst du, sie dir nicht
+    await importSnapshot(db, accId, [{ username: 'fan', followedAt: null }], ['spam.bot', 'anna', 'fremd'].map((username) => ({ username, followedAt: null })));
+    const names = async () => ({
+      top: (await topCommenters(db, accId, 10)).active.map((x) => x.username).sort(),
+      snoozed: (await topCommenters(db, accId, 10)).snoozedCount,
+      list: (await listSnoozed(db, accId)).map((x) => x.username),
+      neglected: (await neglectedCommenters(db, accId)).map((x) => x.username),
+      open: (await unansweredComments(db, accId)).map((x) => x.commentId).sort(),
+      old: (await unansweredComments(db, accId, 50, 'old')).map((x) => x.commentId).sort(),
+      count: (await unansweredCount(db, accId)).count,
+      fresh: (await newCommenters(db, accId, 7)).map((x) => x.username).sort(),
+      nonFollowers: (await commentedNonFollowers(db, accId)).sort(),
+      ai: (await openComment(db, accId, 's1'))?.commentId ?? null,
+    });
+    const before = await names();
+    assert.deepEqual(before, {
+      top: ['anna', 'spam.bot'], snoozed: 0, list: [], neglected: ['spam.bot'], open: ['a1', 's1', 's2', 's3'], old: ['a1', 's1', 's2', 's3'], count: 4,
+      fresh: ['anna', 'spam.bot'], nonFollowers: ['anna', 'spam.bot'], ai: 's1',
+    });
+    const cleanup = async () => [await openNonFollowers(db, accId), await unfollowCandidates(db, accId)];
+    const cleanBefore = await cleanup();
+
+    const without = { top: ['anna'], snoozed: 0, list: [], neglected: [], open: ['a1'], old: ['a1'], count: 1, fresh: ['anna'], nonFollowers: ['anna'], ai: null };
+    assert.equal(await ignoreCommenter(db, accId, '@SPAM.bot'), true);
+    assert.equal(await ignoreCommenter(db, accId, 'spam.bot'), false, 'schon ignoriert');
+    assert.deepEqual(await names(), without);
+    assert.deepEqual((await listIgnored(db, accId)).map((x) => [x.username, x.open]), [['spam.bot', 3]]);
+    assert.deepEqual(await cleanup(), cleanBefore, 'Aufräumen und Entfolgen ändern sich nicht');
+    // auch wer gerade ausgeblendet ist, steht nur noch bei den Ignorierten
+    await snooze(db, accId, 'spam.bot');
+    assert.deepEqual(await names(), without);
+    await unsnooze(db, accId, 'spam.bot');
+    await db.query('DELETE FROM instagram.commenter_snooze WHERE account_id = $1', [accId]);
+
+    // neuer Kommentar: wird geladen, bleibt aber verborgen
+    media[0] = m('m1', 5);
+    comments.m1!.push(cc('s4', 'spam.bot', 'Schau auf mein Profil'));
+    assert.equal((await sync()).newComments, 1);
+    assert.deepEqual(await names(), without);
+    assert.equal((await listIgnored(db, accId))[0]?.open, 4);
+
+    assert.equal(await unignoreCommenter(db, accId, '@Spam.Bot'), true);
+    assert.equal(await unignoreCommenter(db, accId, 'spam.bot'), false);
+    const open = ['a1', 's1', 's2', 's3', 's4'];
+    assert.deepEqual(await names(), { ...before, open, old: open, count: 5 });
+    assert.deepEqual(await listIgnored(db, accId), []);
+  }));
+
+test('✓ nur diesen: die Person bleibt; Ignorieren gilt nur im eigenen Konto; Trennen und Löschen räumen auf', { skip }, () =>
+  withAccount(async (db, accId) => {
+    const { client } = fakeClient([m('m1', 2)], { m1: [c('c1', 'anna', 'Frage?'), c('c2', 'anna', 'Noch eine?')] });
+    await syncComments(db, (await getApiAccount(db, accId))!, client);
+    await dismissComment(db, accId, 'c1');
+    assert.deepEqual((await unansweredComments(db, accId)).map((x) => x.commentId), ['c2']);
+    assert.deepEqual((await topCommenters(db, accId, 10)).active.map((x) => [x.username, x.count]), [['anna', 2]]);
+
+    const cust = Number((await db.query('INSERT INTO core.customers (telegram_user_id) VALUES (999500002) RETURNING id')).rows[0].id);
+    const other = await getOrCreateAccount(db, cust);
+    await connectAccount(db, other, { ...ME, userId: '1785', username: 'zweites' }, 'IGAAgeheim', KEY, 'instagram', null);
+    await syncComments(db, (await getApiAccount(db, other))!, client);
+    await ignoreCommenter(db, accId, 'anna');
+    assert.equal((await unansweredCount(db, accId)).count, 0);
+    assert.equal((await unansweredCount(db, other)).count, 2, 'fremdes Konto unberührt');
+    assert.equal(await unignoreCommenter(db, other, 'anna'), false);
+    assert.equal((await listIgnored(db, accId))[0]?.open, 1, 'der einzeln erledigte bleibt erledigt');
+
+    const left = async (id: number) => (await db.query('SELECT 1 FROM instagram.commenter_ignored WHERE account_id = $1', [id])).rowCount;
+    await ignoreCommenter(db, other, 'ben');
+    await disconnectAccount(db, accId);
+    assert.deepEqual([await left(accId), await left(other)], [0, 1]);
+    await db.query('DELETE FROM core.customers WHERE id = $1', [cust]); // wie deleteCustomer: alles per CASCADE
+    assert.equal(await left(other), 0);
   }));

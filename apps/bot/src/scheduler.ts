@@ -20,6 +20,8 @@ import { createMetaClient, MetaApiError } from '@echte-balance/instagram/meta-ap
 import {
   apiAccounts, apiCallLogger, connectAccount, getApiAccount, markTokenInvalid, neglectedCommenters, pruneApiCalls, readToken, unansweredComments,
 } from '@echte-balance/instagram/comments';
+import { freshPosts } from '@echte-balance/instagram/tracker';
+import { takeUnfollowReminder, unfollowReminderCustomers } from '@echte-balance/instagram/unfollow';
 import {
   ensureSynced, neglectedText, neglectRules, openCount, unansweredText, unlocked, UNANSWERED_DEFAULT,
 } from './instagram-api.ts';
@@ -34,7 +36,7 @@ type Send = (text: string, kb?: InlineKeyboard) => Promise<unknown>;
 const inWindow = (now: LocalNow, at: number, len: number) => now.minutes >= at && now.minutes < at + len;
 
 /**
- * Bericht je nach Einstellung nach Telegram, ins Postfach oder beides (Mein Bot › Alarme und Erinnerungen).
+ * Bericht je nach Einstellung nach Telegram, ins Postfach oder beides (Habits › Alarme und Erinnerungen).
  * Ohne Chatnamen (kein Postfach) immer Telegram. Im Chat zeigt der Chat-Server neue Briefe sofort an.
  */
 export async function deliverReport(cid: number, subject: string, html: string, send: Send): Promise<void> {
@@ -203,6 +205,20 @@ export async function tickInstagram(c: { accountId: number; customerId: number; 
   await deliverReport(c.customerId, '📸 Instagram heute', parts.join('\n\n') + '\n\n<i>Einstellen: /benachrichtigung</i>', send);
 }
 
+/** 🔔 Entfolgen: bis zu viermal am Tag, nur wer es eingeschaltet hat (Tracker › Aufräumen oder /entfolgen an) */
+export async function remindUnfollow(c: { customerId: number; accountId: number; telegramUserId: number; timezone: string }, now: LocalNow, send: Send) {
+  const db = getPool();
+  const r = await takeUnfollowReminder(db, c, now, async () => {
+    // Gerade gepostet? Das weiß nur, wer Instagram verbunden hat. Klappt der Abgleich nicht, gilt der letzte Stand
+    if (await unlocked(c.customerId, c.telegramUserId)) await freshPosts(db, c.accountId, config.tokenKey, 15_000);
+  });
+  if (!r) return;
+  await send(
+    `🧹 <b>Zeit zum Entfolgen</b>\n${r.count === 1 ? 'Einer geht' : `Bis zu ${r.count} gehen`} jetzt, heute sind es ${r.today}, dein Ziel ist ${r.goal} (${r.open} auf der Liste).`,
+    new InlineKeyboard().text(r.count === 1 ? '➡️ Zeigen' : `➡️ Die nächsten ${r.count} zeigen`, `ig:next:${r.count}`).row().text('🔕 Nicht mehr erinnern', 'ig:remind:off'),
+  );
+}
+
 /** Tägliche Gewichtsabfrage (nur wer sie mit /gewicht an eingeschaltet hat) */
 export async function askBodyWeight(cid: number, bwTime: string, now: LocalNow, send: Send) {
   const db = getPool();
@@ -247,6 +263,13 @@ export function startScheduler(api: Api): () => void {
           await tickInstagram(c, nowIn(c.timezone), sender(c.telegramUserId));
         } catch (err) {
           console.error(`Instagram-Takt für Kunde ${c.customerId} fehlgeschlagen:`, (err as Error).message);
+        }
+      }
+      for (const c of await unfollowReminderCustomers(getPool())) {
+        try {
+          await remindUnfollow(c, nowIn(c.timezone), sender(c.telegramUserId));
+        } catch (err) {
+          console.error(`Erinnerung zum Entfolgen für Kunde ${c.customerId} fehlgeschlagen:`, (err as Error).message);
         }
       }
       for (const c of await bodyWeightAskers(getPool())) {

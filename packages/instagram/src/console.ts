@@ -1,17 +1,19 @@
 // Instagram auf der Webseite: dieselben Daten und Regeln wie /igstatus, /nichtfolger, /entfolgen,
 // /igundo, /unfollower und /neuefollower im Bot. Entfolgt wird von Hand in der Instagram-App,
-// hier wird nur abgehakt (höchstens 20 am Tag, damit das Konto nicht auffällt).
+// hier wird nur abgehakt (höchstens 5 in Folge und 20 am Tag, damit das Konto nicht auffällt: unfollow.ts).
 import type { Queryable } from '@echte-balance/db';
 import { withTransaction } from '@echte-balance/db';
-import { extractFromZip, mergeLists, parseListJson, kindOfFile, zipDate, dateFromName, ExportError } from './export-parser.ts';
+import { extractFromZip, mergeLists, parseListJson, kindOfFile, activityKindOfFile, zipDate, dateFromName, ExportError } from './export-parser.ts';
+import { importActivity, parseActivityFiles, type ActivityResult } from './activity.ts';
 import {
   activeMarks, cleanupStats, findAccount, followerChanges, getOrCreateAccount, importSnapshot, listPending, markCleanup, openNonFollowers, restartCleanup,
   restartableMarks, savePending, takePending, undoCleanup, unfollowedToday, type CleanupStatus, type ImportResult,
 } from './snapshots.ts';
 import { getApiAccount, neglectedCommenters, topCommenters, unansweredCount } from './comments.ts';
 import { neglectRules } from './tracker.ts';
+import { UNFOLLOW, unfollowReminderView, unfollowState, type UnfollowState, type WaitReason } from './unfollow.ts';
 
-export const DAILY_LIMIT = 20;
+export const DAILY_LIMIT = UNFOLLOW.daily;
 
 /** Was der 🤖-Kasten und „Dein Tag“ auf der Startseite zeigen können (docs/DEIN_TAG_ENTWURF.md) */
 export const TODAY_FIELDS = ['habits', 'comments', 'people', 'unfollow'] as const;
@@ -81,6 +83,12 @@ export interface IgOverview {
   restartable: number;
   today: number;
   dailyLimit: number;
+  /** so viele in Folge, dann Pause */
+  block: number;
+  /** wie viele gerade noch gehen und worauf man sonst wartet */
+  unfollow: UnfollowState;
+  /** 🔔 Erinnerungen zum Entfolgen */
+  reminder: Awaited<ReturnType<typeof unfollowReminderView>>;
   /** offene Nicht-Follower, älteste Follows zuerst (wie /nichtfolger) */
   list: { username: string; followedAt: string | null; commented: boolean }[];
   /** seit dem vorletzten Export (null = erst ein Export) */
@@ -93,6 +101,7 @@ const iso = (d: Date | null | undefined) => (d ? new Date(d).toISOString() : nul
 export async function igOverview(db: Queryable, customerId: number, timezone: string): Promise<IgOverview> {
   const id = await getOrCreateAccount(db, customerId);
   const s = await cleanupStats(db, id);
+  const unfollow = await unfollowState(db, id, timezone);
   const changes = async (which: 'lost' | 'new') => {
     const c = await followerChanges(db, id, which);
     return c ? { since: iso(c.since)!, until: iso(c.until)!, usernames: c.usernames } : null;
@@ -110,19 +119,22 @@ export async function igOverview(db: Queryable, customerId: number, timezone: st
     kept: s.kept,
     protected: s.protected,
     restartable: await restartableMarks(db, id),
-    today: await unfollowedToday(db, id, timezone),
+    today: unfollow.today,
     dailyLimit: DAILY_LIMIT,
+    block: UNFOLLOW.block,
+    unfollow,
+    reminder: await unfollowReminderView(db, customerId, timezone),
     list: (await openNonFollowers(db, id)).map((n) => ({ username: n.username, followedAt: iso(n.followedAt), commented: n.commented })),
     lost: await changes('lost'),
     gained: await changes('new'),
   };
 }
 
-export type MarkResult = { ok: true } | { ok: false; reason: 'name' | 'limit' | 'unknown' };
+export type MarkResult = { ok: true } | { ok: false; reason: 'name' | 'unknown' } | { ok: false; reason: WaitReason; text: string };
 const NAME = /^[a-z0-9._]{1,30}$/;
 
 /**
- * Als entfolgt abhaken, behalten (🛡) oder für immer schützen (🔒). Entfolgt zählt ins Tageslimit.
+ * Als entfolgt abhaken, behalten (🛡) oder für immer schützen (🔒). Entfolgt geht nur, wenn gerade keine Pause ist.
  * Schützen geht auch für schon behaltene (aus „Zuletzt abgehakt“).
  */
 export async function igMark(
@@ -134,7 +146,10 @@ export async function igMark(
   const open = (await openNonFollowers(db, id)).some((n) => n.username === name);
   const kept = status === 'protect' && (await activeMarks(db, id, { status: 'keep' })).some((m) => m.username === name);
   if (!open && !kept) return { ok: false, reason: 'unknown' };
-  if (status === 'unfollowed' && (await unfollowedToday(db, id, timezone)) >= DAILY_LIMIT) return { ok: false, reason: 'limit' };
+  if (status === 'unfollowed') {
+    const { wait } = await unfollowState(db, id, timezone);
+    if (wait) return { ok: false, reason: wait.reason, text: wait.text };
+  }
   await markCleanup(db, id, name, status as CleanupStatus);
   return { ok: true };
 }
@@ -164,32 +179,50 @@ export async function igRestart(db: Queryable, customerId: number): Promise<void
   await restartCleanup(db, await getOrCreateAccount(db, customerId));
 }
 
-/** Datenexport als ZIP hochladen (wie im Bot): Follower und Following einlesen und vergleichen. */
-export async function igImportZip(customerId: number, zip: Uint8Array, filename = '', restart = false): Promise<{ ok: true; result: ImportResult } | { ok: false; error: string }> {
-  let files;
+/** Zusatz für die Like-Runde: was aus Likes, Vorschlägen usw. übernommen wurde (null = nicht gelesen) */
+export type ZipImportResult =
+  | (ImportResult & { activity: ActivityResult | null; activitySkipped: boolean })
+  /** ZIP nur mit Aktivität (ohne Follower-Listen): nur diese übernommen */
+  | { status: 'activity'; activity: ActivityResult; activitySkipped: false };
+
+/**
+ * Datenexport als ZIP hochladen (wie im Bot): Follower und Following einlesen und vergleichen.
+ * activity: auch Likes, Vorschläge, Suchen und Sperrlisten für die Like-Runde (vorerst nur der Admin).
+ */
+export async function igImportZip(
+  customerId: number, zip: Uint8Array, filename = '', restart = false, opts: { activity?: boolean } = {},
+): Promise<{ ok: true; result: ZipImportResult } | { ok: false; error: string }> {
+  let x;
   try {
-    const x = extractFromZip(zip);
-    if (!x.files.length) {
+    x = extractFromZip(zip, { activity: !!opts.activity });
+    if (!x.files.length && !x.activity.length) {
       return {
         ok: false,
         error: x.hasHtml
           ? 'Der Export ist im HTML-Format. Bitte fordere ihn erneut im Format JSON an.'
-          : 'In der ZIP-Datei sind keine following.json und followers_1.json.',
+          : x.activitySkipped
+            ? 'Die Dateien für die Like-Runde sind zusammen zu groß. Wähle beim Export nur die Bereiche aus der Anleitung, ohne Medien.'
+            : 'In der ZIP-Datei sind keine following.json und followers_1.json.',
       };
     }
-    files = x.files;
   } catch (err) {
     if (err instanceof ExportError) return { ok: false, error: err.message };
     return { ok: false, error: 'Die Datei ist keine gültige ZIP-Datei.' };
   }
+  const { files, activitySkipped } = x;
+  // Aktivität vorher lesen: eine kaputte Datei überspringt nur diese, nicht den ganzen Import
+  const act = x.activity.length ? parseActivityFiles(x.activity) : null;
+  const actDate = zipDate(zip, activityKindOfFile) ?? dateFromName(filename);
   try {
-    const result = await withTransaction(async (c) => {
+    const result = await withTransaction(async (c): Promise<ZipImportResult> => {
       const id = await getOrCreateAccount(c, customerId);
+      const activity = act ? await importActivity(c, id, act.parts, actDate, act.failed) : null;
+      if (!files.length) return { status: 'activity', activity: activity!, activitySkipped: false };
       await takePending(c, id); // vorher einzeln hochgeladene Dateien verwerfen, die ZIP enthält alles
       const { followers, following } = mergeLists(files.map((f) => ({ kind: f.kind, entries: parseListJson(f.text, f.kind) })));
       const r = await importSnapshot(c, id, followers, following, { fileDate: zipDate(zip) ?? dateFromName(filename) });
       if (restart && r.status === 'new') await restartCleanup(c, id);
-      return r;
+      return { ...r, activity, activitySkipped };
     });
     return { ok: true, result };
   } catch (err) {

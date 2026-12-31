@@ -1,10 +1,11 @@
 // Meta-Token und KI-Schlüssel annehmen, prüfen und verschlüsselt speichern.
-// Gemeinsam für den Bot (Nachricht) und die Webseite (Feld unter Mein Bot › Tracker).
+// Gemeinsam für den Bot (Nachricht) und die Webseite (Feld unter Tracker).
 // Token und Schlüssel werden nie zurückgegeben und nie protokolliert.
 import type { Queryable } from '@echte-balance/db';
 import { createMetaClient, MetaApiError, tokenKind, type FetchFn, type TokenKind } from './meta-api.ts';
 import { apiCallLogger, connectAccount } from './comments.ts';
-import { AiError, createAiClient, detectProvider, listAiKeys, saveAiConfig, PROVIDERS, type Provider } from './ai.ts';
+import { AiError, chatModelIds, createAiClient, detectProvider, listAiKeys, saveAiConfig, updateAiConfig, PROVIDERS, type Provider } from './ai.ts';
+import { forgetTempModel } from './suggest.ts';
 
 export type ConnectResult =
   | { ok: true; username: string; kind: TokenKind; expiresAt: Date | null }
@@ -65,4 +66,34 @@ export async function saveAiKey(db: Queryable, customerId: number, rawKey: strin
   } catch (err) {
     return { ok: false, message: err instanceof AiError && err.badKey ? `${PROVIDERS[provider].label} hat den Schlüssel abgelehnt.` : (err as Error).message };
   }
+}
+
+/** Chat-Modelle, die ein gespeicherter Schlüssel gerade nutzen kann (Liste vom Anbieter) */
+export async function aiModels(db: Queryable, customerId: number, provider: Provider, encKey: Buffer, fetchFn?: FetchFn) {
+  const k = (await listAiKeys(db, customerId, encKey)).find((x) => x.provider === provider);
+  if (!k) return { ok: false as const, message: `Für ${PROVIDERS[provider].label} ist kein Schlüssel gespeichert.` };
+  try {
+    const ids = chatModelIds(await createAiClient(provider, k.key, null, fetchFn).models());
+    return { ok: true as const, current: k.model, models: ids };
+  } catch (err) {
+    return { ok: false as const, message: `Die Liste von ${PROVIDERS[provider].label} ist gerade nicht abrufbar (${(err as Error).message}).` };
+  }
+}
+
+/**
+ * Modell eines gespeicherten Anbieters wechseln (Seite und /ki modell). Nur Namen aus der Liste des Anbieters.
+ * Danach die gemerkten Vorschläge löschen, damit die nächsten vom neuen Modell kommen.
+ */
+export async function changeAiModel(db: Queryable, customerId: number, provider: Provider, name: string, encKey: Buffer, fetchFn?: FetchFn) {
+  const want = String(name ?? '').trim().replace(/^models\//, '');
+  const list = await aiModels(db, customerId, provider, encKey, fetchFn);
+  if (!list.ok) return list;
+  if (!list.models.includes(want)) return { ok: false as const, message: `Das Modell „${want.slice(0, 80)}“ bietet ${PROVIDERS[provider].label} gerade nicht an.`, models: list.models };
+  await updateAiConfig(db, customerId, { model: want, provider });
+  await db.query(
+    `DELETE FROM instagram.reply_suggestions s USING instagram.accounts a WHERE s.account_id = a.id AND a.customer_id = $1`,
+    [customerId],
+  );
+  forgetTempModel(customerId);
+  return { ok: true as const, model: want, label: PROVIDERS[provider].label };
 }

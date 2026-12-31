@@ -1,6 +1,7 @@
 // Follower-/Following-Snapshots aus dem Instagram-Export, Vergleich zwischen zwei Exporten
 // und die Entfolgen-Liste. Mandantenfähige Fassung von jarvis-satellite/ig-cleanup.js.
 import type { Queryable } from '@echte-balance/db';
+import { logAction, unlogAction } from './daily.ts';
 import { ExportError, type ExportEntry, type ListKind } from './export-parser.ts';
 
 export const KEEP_SNAPSHOTS = 10; // ältere Exporte werden gelöscht (Datensparsamkeit)
@@ -260,7 +261,8 @@ export async function openNonFollowers(db: Queryable, accountId: number): Promis
   if (!cur) return [];
   const { rows } = await db.query(
     `SELECT f.username, f.followed_at,
-       EXISTS (SELECT 1 FROM instagram.comments c WHERE c.account_id = $1 AND lower(c.username) = f.username) AS commented
+       -- IN statt EXISTS: die Kommentare werden nur einmal gelesen (am Pi 80 statt 190 ms bei 10.000 Leuten)
+       f.username IN (SELECT lower(c.username) FROM instagram.comments c WHERE c.account_id = $1) AS commented
      FROM instagram.snapshot_entries f
      WHERE f.snapshot_id = $2 AND f.kind = 'following'
        AND NOT EXISTS (SELECT 1 FROM instagram.snapshot_entries r
@@ -283,12 +285,18 @@ export async function markCleanup(
   username: string,
   status: CleanupStatus,
 ): Promise<void> {
+  // das alte Häkchen nur beachten, wenn es noch gilt (nach „neu abhaken“ zählt ein altes ✅ nicht mehr)
+  const prev = (await db.query(`SELECT x.status, x.updated_at, ${ACTIVE_MARK} AS active FROM instagram.cleanup x WHERE x.account_id = $1 AND x.username = $2`, [accountId, username])).rows[0];
+  const wasUnfollowed = !!prev?.active && prev.status === 'unfollowed';
   await db.query(
     // clock_timestamp statt now(): genaue Reihenfolge zu „neu abhaken“, auch innerhalb einer Transaktion
     `INSERT INTO instagram.cleanup (account_id, username, status, updated_at) VALUES ($1, $2, $3, clock_timestamp())
      ON CONFLICT (account_id, username) DO UPDATE SET status = EXCLUDED.status, updated_at = clock_timestamp()`,
     [accountId, username, status],
   );
+  // Tages-Statistik „entfolgt“: nur beim ersten Mal; wird aus ✅ doch „behalten“, zählt es nicht mehr
+  if (status === 'unfollowed' && !wasUnfollowed) await logAction(db, accountId, 'unfollowed', username);
+  if (status !== 'unfollowed' && wasUnfollowed) await unlogAction(db, accountId, 'unfollowed', username, prev.updated_at);
 }
 
 /**
@@ -324,16 +332,18 @@ export async function activeMarks(
 /** Ohne Namen: hebt den zuletzt behaltenen oder geschützten Account auf. Liefert den Namen oder null. */
 export async function undoCleanup(db: Queryable, accountId: number, username?: string): Promise<string | null> {
   const { rows } = username
-    ? await db.query('DELETE FROM instagram.cleanup WHERE account_id = $1 AND username = $2 RETURNING username', [
+    ? await db.query('DELETE FROM instagram.cleanup WHERE account_id = $1 AND username = $2 RETURNING username, status, updated_at', [
         accountId,
         username.toLowerCase().replace(/^@/, ''),
       ])
     : await db.query(
         `DELETE FROM instagram.cleanup WHERE account_id = $1 AND username = (
            SELECT username FROM instagram.cleanup WHERE account_id = $1 AND status IN ('keep', 'protect')
-           ORDER BY updated_at DESC LIMIT 1) RETURNING username`,
+           ORDER BY updated_at DESC LIMIT 1) RETURNING username, status, updated_at`,
         [accountId],
       );
+  // Tages-Statistik: ein zurückgenommenes „entfolgt“ zählt nicht (am Tag, an dem es abgehakt wurde)
+  if (rows[0]?.status === 'unfollowed') await unlogAction(db, accountId, 'unfollowed', rows[0].username, rows[0].updated_at);
   return rows[0]?.username ?? null;
 }
 

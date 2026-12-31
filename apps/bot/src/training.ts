@@ -11,7 +11,7 @@ import {
 } from '@echte-balance/training/plan-text';
 import { withTransaction } from '@echte-balance/db';
 import { InputFile } from 'grammy';
-import { config, linkFor } from './config.ts';
+import { config, linkFor, siteInMaintenance } from './config.ts';
 import { texts } from './texts.ts';
 import { ensurePlanner, findHabit, goalOf } from '@echte-balance/planner/store';
 import {
@@ -498,6 +498,10 @@ const exercisesUrl = (key?: string) => {
   return /^https:\/\//.test(base) ? `${base}/uebungen${key ? `?u=${key}` : ''}` : null;
 };
 
+/** Knopf in die Mini-App. Bei Baustellen-Schild für alle außer dem Admin im Browser: Nur dort ist ihr Zugang gespeichert */
+const pageButton = async (text: string, url: string, userId: number | undefined) =>
+  userId !== config.adminId && (await siteInMaintenance()) ? new InlineKeyboard().url(text, url) : new InlineKeyboard().webApp(text, linkFor(url, userId));
+
 training.command('uebung', async (ctx) => {
   const q = String(ctx.match ?? '').trim();
   if (!q) {
@@ -509,14 +513,14 @@ training.command('uebung', async (ctx) => {
         [...groups].map(([g, names]) => `<b>${GROUP_LABEL[g]}:</b> ${names.join(', ')}`).join('\n') +
         '\n\nZum Beispiel: /uebung kniebeugen · /uebung plank' +
         '\nIm Training zeigt „ℹ️ Wie geht das?“ die Erklärung zur aktuellen Übung.',
-      { ...html, reply_markup: url ? new InlineKeyboard().url('🌐 Alle Übungen auf der Seite', url) : undefined },
+      { ...html, reply_markup: url ? await pageButton('📖 Alle Übungen öffnen', url, ctx.from?.id) : undefined },
     );
   }
   const n = normName(q);
   const e = findExercise(q) ?? EXERCISES.find((x) => [x.name, ...x.aliases].some((a) => normName(a).includes(n))) ?? null;
   if (!e) return ctx.reply(`Diese Übung kenne ich noch nicht: ${esc(q.slice(0, 40))}\nAlle Übungen: /uebung`);
   const url = exercisesUrl(e.key);
-  await ctx.reply(exerciseText(e), { ...html, reply_markup: url ? new InlineKeyboard().url('🌐 Auf der Seite', url) : undefined });
+  await ctx.reply(exerciseText(e), { ...html, reply_markup: url ? await pageButton('📖 Erklärung öffnen', url, ctx.from?.id) : undefined });
 });
 
 training.callbackQuery(/^tr:how:([a-z0-9-]{1,40})$/, async (ctx) => {

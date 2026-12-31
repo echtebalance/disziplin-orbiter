@@ -2,8 +2,10 @@
 // Upload, /import, /igstatus, /nichtfolger, /entfolgen, /igundo, /unfollower, /neuefollower, /igexport
 import { Composer, InlineKeyboard, InputFile } from 'grammy';
 import { getPool, withTransaction } from '@echte-balance/db';
+import { activityText, importActivity, parseActivityFiles } from '@echte-balance/instagram/activity';
 import {
   ExportError,
+  activityKindOfFile,
   extractFromZip,
   kindOfFile,
   mergeLists,
@@ -25,18 +27,19 @@ import {
   takePending,
   undoCleanup,
   unfollowCandidates,
-  unfollowedToday,
   type ImportResult,
 } from '@echte-balance/instagram/snapshots';
+import { freshPosts } from '@echte-balance/instagram/tracker';
+import { saveUnfollowReminder, unfollowReminderView, unfollowState, UNFOLLOW } from '@echte-balance/instagram/unfollow';
 import { toCsv, profileUrl } from '@echte-balance/instagram/csv';
 import { appUrl, config, linkFor } from './config.ts';
 import { esc, type BotContext } from './context.ts';
+import { unlocked } from './instagram-api.ts';
 import { texts } from './texts.ts';
 
 export const instagramExport = new Composer<BotContext>();
 
-const DAILY_LIMIT = 20;
-const BATCH = 5;
+const DAILY_LIMIT = UNFOLLOW.daily;
 const PAGE_SIZE = 20;
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024; // Download-Grenze der Telegram-Bot-API
 
@@ -107,7 +110,7 @@ async function statusText(ctx: BotContext): Promise<string> {
   const id = await account(ctx);
   const s = await cleanupStats(getPool(), id);
   if (!s.importedAt) return texts.instaGuide;
-  const today = await unfollowedToday(getPool(), id, ctx.customer!.timezone);
+  const { today, wait } = await unfollowState(getPool(), id, ctx.customer!.timezone);
   return (
     `📊 <b>Instagram</b> (Export vom ${fmtDate(s.importedAt)}${s.asOf ? `, Stand ${fmtDate(s.asOf)}` : ''})\n\n` +
     `${counts(s.followers, s.following)}\n` +
@@ -115,7 +118,8 @@ async function statusText(ctx: BotContext): Promise<string> {
     `Davon offen: ${s.open}` +
     (s.open !== s.candidates ? ` (💬 kommentiert: ${s.open - s.candidates})` : '') +
     `\nEntfolgt (abgehakt): ${s.unfollowed} · 🛡 Behalten: ${s.kept} · 🔒 Geschützt: ${s.protected}\n` +
-    `Heute: ${today}/${DAILY_LIMIT} · Rest bei ${DAILY_LIMIT}/Tag: ca. ${Math.ceil(s.candidates / DAILY_LIMIT)} Tage`
+    `Heute: ${today}/${DAILY_LIMIT} · Rest bei ${DAILY_LIMIT}/Tag: ca. ${Math.ceil(s.candidates / DAILY_LIMIT)} Tage` +
+    (wait ? `\n⏸ ${wait.text}` : '')
   );
 }
 
@@ -162,14 +166,21 @@ async function sendList(ctx: BotContext, list: ListName) {
 
 // ---------- Entfolgen in 5er-Blöcken ----------
 
-async function sendBatch(ctx: BotContext) {
+/** Gerade gepostet? Entfolgen hält zwei Stunden Abstand (nur mit verbundenem Instagram) */
+async function seePosts(ctx: BotContext, accountId: number) {
+  if (await unlocked(ctx.customer!.id, ctx.from!.id)) await freshPosts(getPool(), accountId, config.tokenKey);
+}
+
+/** most: höchstens so viele (aus der Erinnerung, wenn das eigene Tagesziel kleiner ist) */
+async function sendBatch(ctx: BotContext, most: number = UNFOLLOW.block) {
   const id = await account(ctx);
-  const done = await unfollowedToday(getPool(), id, ctx.customer!.timezone);
-  const left = DAILY_LIMIT - done;
-  if (left <= 0) return ctx.reply(`✅ Für heute genug (${DAILY_LIMIT}/${DAILY_LIMIT}). Morgen geht's weiter.`);
+  await seePosts(ctx, id);
+  const { today: done, left, wait } = await unfollowState(getPool(), id, ctx.customer!.timezone);
+  if (wait) return ctx.reply(`${wait.reason === 'day' ? '✅' : '⏸'} ${wait.text}`);
   const all = await unfollowCandidates(getPool(), id);
   if (!all.length) return ctx.reply('🎉 Keine Kandidaten mehr (oder noch kein Export importiert, siehe /insta).');
-  const rows = all.slice(0, Math.min(BATCH, left));
+  const rows = all.slice(0, Math.min(left, Math.max(1, most)));
+  const remind = await unfollowReminderView(getPool(), ctx.customer!.id, ctx.customer!.timezone);
   const kb = new InlineKeyboard();
   rows.forEach((r, i) =>
     kb.text(`✅ ${i + 1}. ${r.username}`, `ig:u:${r.username}`).text('🛡', `ig:k:${r.username}`).text('🔒', `ig:p:${r.username}`).row(),
@@ -177,7 +188,10 @@ async function sendBatch(ctx: BotContext) {
   appRow(ctx, kb, '📲 In der App abhaken');
   await ctx.reply(
     `🧹 <b>Entfolgen</b> (heute ${done}/${DAILY_LIMIT}, noch ${all.length} Kandidaten)\n` +
-      `Entfolge in der Instagram-App und hake hier ab. ✅ = entfolgt, 🛡 = diesmal behalten, 🔒 = für immer schützen.\n\n` +
+      `Entfolge in der Instagram-App und hake hier ab. ✅ = entfolgt, 🛡 = diesmal behalten, 🔒 = für immer schützen.\n` +
+      `Höchstens ${UNFOLLOW.block} in Folge, dann zwei Stunden Pause.\n` +
+      (remind.near ? `📤 Deine Post-Zeit ist ${remind.post}: besser erst ab ${remind.after} Uhr entfolgen.\n` : '') +
+      `\n` +
       rows.map((r, i) => `${i + 1}. ${link(r.username)}`).join('\n') +
       `\n\n📊 Überblick und Stand deines Exports: /igstatus · Rückgängig: /igundo name`,
     { ...html, reply_markup: kb },
@@ -214,22 +228,31 @@ instagramExport.on('message:document', async (ctx, next) => {
     const bytes = await download(ctx);
     const id = await account(ctx);
     if (isZip) {
-      const { files, hasHtml } = extractFromZip(bytes);
-      if (!files.length) {
+      // Likes, Vorschläge usw. braucht nur die Webseite (nicht Teil dieses Repos): hier nie einlesen
+      const withActivity: boolean = false;
+      const { files, activity, activitySkipped, hasHtml } = extractFromZip(bytes, { activity: withActivity });
+      if (!files.length && !activity.length) {
         return ctx.reply(
           hasHtml
             ? 'Der Export ist im HTML-Format. Bitte fordere ihn erneut im Format <b>JSON</b> an (siehe /insta).'
-            : 'In der ZIP-Datei habe ich keine following.json bzw. followers_1.json gefunden (siehe /insta).',
+            : activitySkipped
+              ? 'Die Dateien für die Like-Runde sind zusammen zu groß. Wähle beim Export nur die Bereiche aus der Anleitung, ohne Medien.'
+              : 'In der ZIP-Datei habe ich keine following.json bzw. followers_1.json gefunden (siehe /insta).',
           html,
         );
       }
+      const act = activity.length ? parseActivityFiles(activity) : null;
       // Eine ZIP enthält alles: direkt importieren, vorher hochgeladene Einzeldateien verwerfen.
-      const result = await withTransaction(async (c) => {
+      const out = await withTransaction(async (c) => {
+        const a = act ? await importActivity(c, id, act.parts, zipDate(bytes, activityKindOfFile) ?? dateFromName(name), act.failed) : null;
+        if (!files.length) return { a, result: null };
         await takePending(c, id);
         const { followers, following } = mergeLists(files.map((f) => ({ kind: f.kind, entries: parseListJson(f.text, f.kind) })));
-        return importSnapshot(c, id, followers, following, { fileDate: zipDate(bytes) ?? dateFromName(name) });
+        return { a, result: await importSnapshot(c, id, followers, following, { fileDate: zipDate(bytes) ?? dateFromName(name) }) };
       });
-      return replyImport(ctx, id, result);
+      const extra = out.a ? activityText(out.a, activitySkipped) : withActivity && activitySkipped ? activityText({ sources: [], failed: [] }, true) : '';
+      if (extra) await ctx.reply(extra);
+      return out.result ? replyImport(ctx, id, out.result) : undefined;
     }
     const entries = parseListJson(new TextDecoder().decode(bytes), kind!);
     await savePending(getPool(), id, name, kind!, entries);
@@ -250,7 +273,7 @@ instagramExport.on('message:document', async (ctx, next) => {
 
 // ---------- Befehle ----------
 
-/** Knopf „📲 In der App …“ (Mein Bot › Instagram als Telegram-App), nur mit https-Adresse */
+/** Knopf „📲 In der App …“ (Tracker › Aufräumen als Telegram-App), nur mit https-Adresse */
 const appRow = (ctx: BotContext, kb: InlineKeyboard, text = '📲 In der App öffnen') => {
   const url = appUrl('/mein-bot?tab=instagram');
   return url ? kb.row().webApp(text, linkFor(url, ctx.from?.id)) : kb;
@@ -275,7 +298,18 @@ instagramExport.command('import', async (ctx) => {
 instagramExport.command('nichtfolger', (ctx) => sendList(ctx, 'nf'));
 instagramExport.command('unfollower', (ctx) => sendList(ctx, 'lost'));
 instagramExport.command('neuefollower', (ctx) => sendList(ctx, 'new'));
-instagramExport.command('entfolgen', (ctx) => sendBatch(ctx));
+// /entfolgen: die nächsten; /entfolgen an · aus: viermal am Tag erinnern
+instagramExport.command('entfolgen', async (ctx) => {
+  const a = String(ctx.match ?? '').trim().toLowerCase();
+  if (a !== 'an' && a !== 'aus') return sendBatch(ctx);
+  await saveUnfollowReminder(getPool(), ctx.customer!.id, ctx.customer!.timezone, { on: a === 'an' });
+  const { comes } = await unfollowReminderView(getPool(), ctx.customer!.id, ctx.customer!.timezone);
+  await ctx.reply(
+    a === 'an'
+      ? `${comes ? `🔔 Ich erinnere dich ans Entfolgen um ${comes} Uhr.` : '⚠️ Eingeschaltet, aber alle Uhrzeiten sind zu nah an deinem Post.'} Andere Uhrzeiten: auf der Seite unter Tracker › Aufräumen. Ausschalten: /entfolgen aus`
+      : '🔕 Ich erinnere dich nicht mehr ans Entfolgen. Wieder einschalten: /entfolgen an',
+  );
+});
 
 instagramExport.command('igundo', async (ctx) => {
   const name = ctx.match.trim();
@@ -332,14 +366,17 @@ instagramExport.callbackQuery(/^ig:(u|k|p):([a-z0-9._]{1,30})$/, async (ctx) => 
   const [, action, user] = ctx.match as unknown as [string, 'u' | 'k' | 'p', string];
   const id = await account(ctx);
   const tz = ctx.customer!.timezone;
-  if (action === 'u' && (await unfollowedToday(getPool(), id, tz)) >= DAILY_LIMIT) {
-    return ctx.answerCallbackQuery({ text: `Tageslimit ${DAILY_LIMIT} erreicht.`, show_alert: true });
+  if (action === 'u') {
+    await seePosts(ctx, id);
+    const { wait } = await unfollowState(getPool(), id, tz);
+    // zu spät für Telegram (Instagram war langsam): dann als Nachricht
+    if (wait) return ctx.answerCallbackQuery({ text: `⏸ ${wait.text}`, show_alert: true }).catch(() => ctx.reply(`⏸ ${wait.text}`));
   }
   await markCleanup(getPool(), id, user, ({ u: 'unfollowed', k: 'keep', p: 'protect' } as const)[action]);
-  const done = await unfollowedToday(getPool(), id, tz);
+  const { today: done, left, wait } = await unfollowState(getPool(), id, tz);
   await ctx.answerCallbackQuery({
     text: action === 'u' ? `✅ ${done}/${DAILY_LIMIT} heute` : action === 'k' ? `🛡 ${user} bleibt bis zum nächsten Export` : `🔒 ${user} für immer geschützt`,
-  });
+  }).catch(() => {}); // zu spät für Telegram: das Häkchen gilt trotzdem, der Knopf wird unten umgestellt
 
   const rows = (ctx.callbackQuery.message?.reply_markup?.inline_keyboard ?? []).map((row) =>
     row.some((b) => 'callback_data' in b && [`ig:u:${user}`, `ig:k:${user}`, `ig:p:${user}`].includes(b.callback_data ?? ''))
@@ -348,21 +385,35 @@ instagramExport.callbackQuery(/^ig:(u|k|p):([a-z0-9._]{1,30})$/, async (ctx) => 
   );
   const pending = rows.some((row) => row.some((b) => 'callback_data' in b && /^ig:[ukp]:/.test(b.callback_data ?? '')));
   if (!pending) {
-    const left = DAILY_LIMIT - done;
     rows.push([
-      left > 0
-        ? { text: `➡️ Nächste ${Math.min(BATCH, left)}`, callback_data: 'ig:next' }
-        : { text: `🎯 Tageslimit ${DAILY_LIMIT}/${DAILY_LIMIT} erreicht`, callback_data: 'ig:noop' },
+      !wait
+        ? { text: `➡️ Nächste ${left}`, callback_data: 'ig:next' }
+        : wait.reason === 'day'
+          ? { text: `🎯 Tageslimit ${DAILY_LIMIT}/${DAILY_LIMIT} erreicht`, callback_data: 'ig:noop' }
+          : { text: '⏸ Pause: Wann geht es weiter?', callback_data: 'ig:wait' },
     ]);
   }
   await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: rows as any } }).catch(() => {});
 });
 
-instagramExport.callbackQuery('ig:next', async (ctx) => {
+/** Pause: Antwort immer frisch, der Knopf steht vielleicht schon länger da */
+instagramExport.callbackQuery('ig:wait', async (ctx) => {
+  const { wait } = await unfollowState(getPool(), await account(ctx), ctx.customer!.timezone);
+  await ctx.answerCallbackQuery({ text: wait ? `⏸ ${wait.text}` : '✅ Es geht wieder. Weiter mit /entfolgen', show_alert: true });
+});
+
+/** Unter der Erinnerung zum Entfolgen (scheduler.ts) */
+instagramExport.callbackQuery('ig:remind:off', async (ctx) => {
+  await saveUnfollowReminder(getPool(), ctx.customer!.id, ctx.customer!.timezone, { on: false });
+  await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [[{ text: '🔕 Erinnerungen sind aus', callback_data: 'ig:noop' }]] } }).catch(() => {});
+  await ctx.answerCallbackQuery({ text: 'Wieder einschalten: auf der Seite unter Tracker › Aufräumen, oder mit /entfolgen an', show_alert: true });
+});
+
+instagramExport.callbackQuery(/^ig:next(?::(\d))?$/, async (ctx) => {
   await ctx.answerCallbackQuery();
   const rows = (ctx.callbackQuery.message?.reply_markup?.inline_keyboard ?? []).filter(
-    (row) => !row.some((b) => 'callback_data' in b && b.callback_data === 'ig:next'),
+    (row) => !row.some((b) => 'callback_data' in b && /^ig:next(:|$)/.test(b.callback_data ?? '')),
   );
   await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: rows as any } }).catch(() => {});
-  await sendBatch(ctx);
+  await sendBatch(ctx, Number(ctx.match[1]) || UNFOLLOW.block);
 });

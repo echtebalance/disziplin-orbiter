@@ -8,7 +8,7 @@ export interface HabitTemplate {
   category: Category;
   min: number;
   max: number;
-  /** Erinnerungszeit (optional) */
+  /** Uhrzeit (optional). Die Erinnerung im Bot ist nach dem Übernehmen aus */
   time?: string;
   days?: number[];
   emoji: string;
