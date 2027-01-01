@@ -1,5 +1,5 @@
 -- Planer: Aufgaben (Habits) mit Zeiten, Tageseinträge, Termine, freie Tage, Urlaub.
--- Mandantenfähige Fassung von jarvis-satellite/planner.js.
+-- Mandantenfähige Fassung des Planers aus dem ersten eigenen Bot.
 
 CREATE SCHEMA IF NOT EXISTS planner;
 

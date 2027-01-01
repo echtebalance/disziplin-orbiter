@@ -77,7 +77,7 @@ Erste offizielle Version.
 
 ## [0.1.0] – 2026-11-24
 
-Erster öffentlicher Stand als **Jarvis**: Habits, Training mit Plänen, Instagram-Export, Instagram-Tracker über die Meta-API und KI-Antwortvorschläge.
+Erster öffentlicher Stand: Habits, Training mit Plänen, Instagram-Export, Instagram-Tracker über die Meta-API und KI-Antwortvorschläge.
 
 [1.0.3]: https://github.com/echtebalance/disziplin-orbiter/releases/tag/v1.0.3
 [1.0.2]: https://github.com/echtebalance/disziplin-orbiter/releases/tag/v1.0.2

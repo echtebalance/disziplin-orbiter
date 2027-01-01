@@ -3,7 +3,7 @@
 ![BODY · GAME · HUSTLE · MIND](docs/banner.gif)
 
 **Telegram-Bot für Disziplin: Habits, Training und Instagram.**
-Von [echte BΛLΛNCΣ](https://instagram.com/echte_balance) · *Body · Game · Hustle · Mind*
+Von [echte BΛLΛNCΣ](https://echtebalance.at) · [Instagram](https://instagram.com/echte_balance) · *Body · Game · Hustle · Mind*
 
 [Deutsch](#deutsch) · [English](#english) · [📋 Changelog](CHANGELOG.md) · [💜 Unterstützen / Support](https://paypal.me/counting)
 
@@ -27,7 +27,7 @@ Der Orbiter ist ein Telegram-Bot, der dir hilft, jeden Tag dranzubleiben. Er lä
 | **Instagram-Tracker** *(Extra)* | Über die offizielle Meta-API: aktive Kommentierer, neue Leute, offene Kommentare, wen du vergessen hast | `/status` `/neu` `/unbeantwortet` `/vergessen` |
 | **KI-Antwortvorschläge** *(Extra)* | Fünf Antworten auf offene Kommentare, mit eigenem Gratis-Schlüssel (GroqCloud oder Google Gemini) | `/ki` `/antworten` |
 
-Zugang gibt es per Einladung oder auf Anfrage. Extras werden einzeln vom Admin freigeschaltet (`/freischaltung`, Admin: `/anfragen`).
+Dein Konto aktivierst du nach `/start` selbst mit einem Knopf. Extras werden einzeln vom Admin freigeschaltet (`/freischaltung`, Admin: `/anfragen`).
 
 ### Datenschutz und Meta
 
@@ -44,7 +44,7 @@ Zugang gibt es per Einladung oder auf Anfrage. Extras werden einzeln vom Admin f
 
 ### Was nicht in diesem Repo ist
 
-Zu echte BΛLΛNCΣ gehören auch eine Webseite und ein Chat. Die sind nicht öffentlich. `packages/website` enthält dafür nur Platzhalter, damit der Bot ohne sie läuft. Ausgeschaltet sind darum: Anmelden auf der Webseite per Telegram, Zugangscodes, Postfach, News und Rundschreiben (`/news`, `/rundschreiben`) sowie Anmeldungen per E-Mail. Alles andere oben funktioniert.
+Zu echte BΛLΛNCΣ gehören auch eine Webseite, ein Chat und das Spiel Zwielande. Ihr Code ist nicht öffentlich. `packages/website` enthält dafür nur Platzhalter, damit der Bot ohne sie läuft. Ausgeschaltet sind darum: Anmelden auf der Webseite per Telegram, Zugangscodes, Postfach, News und Rundschreiben (`/news`, `/rundschreiben`) sowie Anmeldungen per E-Mail. Alles andere oben funktioniert.
 
 ### Selbst betreiben
 
@@ -63,6 +63,11 @@ Für einen Raspberry Pi gibt es `scripts/deploy-pi.sh` und systemd-Dateien in `s
 
 Die Texte im Bot (`apps/bot/src/texts.ts`) sind auf echte BΛLΛNCΣ zugeschnitten. Für einen eigenen Bot dort Namen und Texte anpassen.
 
+### Mehr von echte BΛLΛNCΣ
+
+- **[echtebalance.at](https://echtebalance.at)** ist die Homepage zum Orbiter, mit Chat, Habit-Kalender und Trainingsplänen.
+- **[Zwielande](https://echtebalance.at/zwielande)** ist unser kostenloses Rollenspiel im Browser, auf Deutsch und ganz ohne Download. Für den Einstieg gibt es [Anfängertipps](https://echtebalance.at/zwielande/anfaenger).
+
 ### Unterstützen
 
 Der Orbiter ist kostenlos und ohne Werbung. Wenn er dir hilft, freuen wir uns über eine Spende, damit Server und Weiterentwicklung laufen können:
@@ -75,7 +80,7 @@ Im Bot geht das auch mit `/unterstuetzen`.
 
 Der Code steht unter der **GNU AGPL-3.0** (siehe `LICENSE`). Wer den Bot verändert und als Dienst für andere betreibt, muss den geänderten Quellcode ebenfalls offenlegen.
 
-Name, Logo und Bilder von **echte BΛLΛNCΣ** und **BΛLΛNCΣ - Orbiter** (früher Jarvis) sind nicht Teil der Lizenz und dürfen ohne Erlaubnis nicht verwendet werden.
+Name, Logo und Bilder von **echte BΛLΛNCΣ** und **BΛLΛNCΣ - Orbiter** sind nicht Teil der Lizenz und dürfen ohne Erlaubnis nicht verwendet werden.
 
 ---
 
@@ -109,6 +114,11 @@ Requires Node.js ≥ 22.18 and PostgreSQL. The website and chat of echte BΛLΛN
 
 Copy `.env.example` to `.env`, fill it in, then run `npm install`, `npm run db:migrate` and `npm run bot:dev`. Check with `npm run typecheck` and `npm test`.
 
+### More from echte BΛLΛNCΣ
+
+- **[echtebalance.at](https://echtebalance.at)** is the website behind Orbiter, with a chat, a habit calendar and workout plans.
+- **[Zwielande](https://echtebalance.at/zwielande)** is our free browser role-playing game. No download needed, currently in German only.
+
 ### Support
 
 Orbiter is free and has no ads. If it helps you, a donation keeps the server and development going:
@@ -119,4 +129,4 @@ Orbiter is free and has no ads. If it helps you, a donation keeps the server and
 
 Code: **GNU AGPL-3.0** (see `LICENSE`). If you modify the bot and run it as a service for others, you must publish your modified source code too.
 
-The names, logo and images of **echte BΛLΛNCΣ** and **BΛLΛNCΣ - Orbiter** (formerly Jarvis) are not covered by the license and may not be used without permission.
+The names, logo and images of **echte BΛLΛNCΣ** and **BΛLΛNCΣ - Orbiter** are not covered by the license and may not be used without permission.

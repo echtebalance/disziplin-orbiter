@@ -1,5 +1,5 @@
 // Training im Kunden-Bot: eigene Pläne mit Zyklus, geführte Einheit (Satz für Satz, Power-Sätze),
-// Verlauf, Körpergewicht, Ausdauer. Portiert aus jarvis-satellite/training.js und cardio.js.
+// Verlauf, Körpergewicht, Ausdauer. Aus dem ersten eigenen Bot übernommen.
 import { Composer, InlineKeyboard } from 'grammy';
 import { getPool } from '@echte-balance/db';
 import { addDays, dd, DAY_NAMES, dowOf, fmtDur, norm, nowIn, parseMinutes, parseTime } from '@echte-balance/planner/time';

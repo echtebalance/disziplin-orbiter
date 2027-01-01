@@ -1,4 +1,4 @@
--- Instagram-Modul, mandantenfähige Fassung der Tabellen aus jarvis-satellite.
+-- Instagram-Modul, mandantenfähige Fassung der Tabellen aus dem ersten eigenen Bot.
 -- Alles hängt an einem Instagram-Konto, das einem Kunden gehört.
 
 CREATE SCHEMA IF NOT EXISTS instagram;

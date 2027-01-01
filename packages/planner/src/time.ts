@@ -1,5 +1,5 @@
 // Datum, Uhrzeit und Eingaben des Planers. Alles rechnet mit dem Ortsdatum des Nutzers
-// ('YYYY-MM-DD', 'HH:MM'). Reine Funktionen, ohne Datenbank (aus jarvis-satellite/planner.js).
+// ('YYYY-MM-DD', 'HH:MM'). Reine Funktionen, ohne Datenbank (aus dem ersten eigenen Bot).
 
 export const DAY_NAMES = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
 const DMAP: Record<string, number> = { so: 0, mo: 1, di: 2, mi: 3, do: 4, fr: 5, sa: 6 };

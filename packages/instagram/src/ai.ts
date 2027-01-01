@@ -1,4 +1,4 @@
-// KI-Antwortvorschläge für Instagram-Kommentare (Logik aus jarvis-satellite/replies.js).
+// KI-Antwortvorschläge für Instagram-Kommentare (Logik aus dem ersten eigenen Bot).
 // Jeder Nutzer hinterlegt seinen eigenen Schlüssel. Alle Anbieter sprechen die OpenAI-kompatible
 // Schnittstelle (/chat/completions, /models), daher ein gemeinsamer Client.
 // Gratis (Stand Nov. 2026): Google Gemini (AI Studio) und Groq, jeweils mit Tageslimits.
@@ -240,7 +240,7 @@ export interface ReplyContext {
   history?: { username: string; text: string; own: boolean }[];
 }
 
-// Prompt bewusst so nah wie möglich am alten jarvis-satellite (/replies): Systemprompt = SOUL.md des
+// Prompt bewusst so nah wie möglich am ersten eigenen Bot (/replies): Systemprompt = SOUL.md des
 // OpenClaw-Agenten "comments", Nutzerprompt = replies.js. Nur Bildtext und Verlauf kommen dazu, wenn vorhanden.
 export function buildMessages(c: ReplyContext, style: string | null) {
   const history = (c.history ?? []).filter((h) => h.text !== c.text || h.username !== c.username);

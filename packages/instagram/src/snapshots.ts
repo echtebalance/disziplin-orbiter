@@ -1,5 +1,5 @@
 // Follower-/Following-Snapshots aus dem Instagram-Export, Vergleich zwischen zwei Exporten
-// und die Entfolgen-Liste. Mandantenfähige Fassung von jarvis-satellite/ig-cleanup.js.
+// und die Entfolgen-Liste. Mandantenfähige Fassung aus dem ersten eigenen Bot.
 import type { Queryable } from '@echte-balance/db';
 import { logAction, unlogAction } from './daily.ts';
 import { ExportError, type ExportEntry, type ListKind } from './export-parser.ts';

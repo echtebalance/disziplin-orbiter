@@ -1,5 +1,5 @@
 // Planer im Kunden-Bot: Tagesliste, Zeiten eintragen, Aufgaben, Statistik, Termine, Urlaub, freie Tage.
-// Portiert aus jarvis-satellite/planner.js, jetzt pro Nutzer und mit einstellbaren Erinnerungen.
+// Aus dem ersten eigenen Bot übernommen, jetzt pro Nutzer und mit einstellbaren Erinnerungen.
 import { Composer, InlineKeyboard } from 'grammy';
 import { PLANNER_NOTIFY_DEFAULTS, type PlannerNotifyKind } from '@echte-balance/core/notify-defaults';
 import { getPool } from '@echte-balance/db';

@@ -1,5 +1,5 @@
 -- Training: eigene Pläne mit Zyklus, Übungen, Sätze, Körpergewicht, Ausdauer.
--- Mandantenfähige Fassung von jarvis-satellite/training.js und cardio.js.
+-- Mandantenfähige Fassung des Trainings aus dem ersten eigenen Bot.
 
 CREATE SCHEMA IF NOT EXISTS training;
 

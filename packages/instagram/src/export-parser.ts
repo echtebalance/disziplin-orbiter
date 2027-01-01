@@ -1,7 +1,7 @@
 // Liest den Instagram-Datenexport ("Deine Informationen herunterladen", Format JSON).
 // Relevante Dateien: following.json und followers_1.json, followers_2.json, ...
 // Die Struktur hat sich in den letzten Jahren mehrmals geändert; der Parser akzeptiert
-// alle bekannten Varianten (übernommen aus jarvis-satellite/ig-cleanup.js).
+// alle bekannten Varianten (übernommen aus dem ersten eigenen Bot).
 import { unzipSync } from 'fflate';
 
 export type ListKind = 'follower' | 'following';
